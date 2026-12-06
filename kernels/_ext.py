@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 import torch
 
@@ -35,6 +36,22 @@ _LOADED = False
 _DLL_HANDLES = []
 
 
+def _torch_lib_names() -> tuple[str, ...]:
+    if sys.platform == "win32":
+        return ("strata_train_torch.dll",)
+    if sys.platform == "darwin":
+        return ("libstrata_train_torch.dylib", "strata_train_torch.dylib")
+    return ("libstrata_train_torch.so", "strata_train_torch.so")
+
+
+def _find_torch_lib(bin_dir: Path) -> Path | None:
+    for name in _torch_lib_names():
+        p = bin_dir / name
+        if p.exists():
+            return p
+    return None
+
+
 def find_bin_dir() -> Path:
     env = os.environ.get("STRATA_TRAIN_BIN")
     if env:
@@ -44,10 +61,12 @@ def find_bin_dir() -> Path:
     here = Path(__file__).resolve()
     candidates = [here.parents[1] / "csrc" / "build" / "bin"]
     for c in candidates:
-        if (c / "strata_train_torch.dll").exists():
+        if _find_torch_lib(c) is not None:
             return c
+    names = " or ".join(_torch_lib_names())
+    build_hint = "csrc/build.ps1" if sys.platform == "win32" else "csrc/build.sh"
     raise FileNotFoundError(
-        "strata_train_torch.dll not found. Build csrc/build.ps1 first, "
+        f"{names} not found. Build {build_hint} first, "
         "or set STRATA_TRAIN_BIN."
     )
 
@@ -59,8 +78,11 @@ def ensure_loaded():
     bin_dir = find_bin_dir()
     if hasattr(os, "add_dll_directory"):
         _DLL_HANDLES.append(os.add_dll_directory(str(bin_dir)))
-    torch_dll = bin_dir / "strata_train_torch.dll"
-    torch.ops.load_library(str(torch_dll))
+    torch_lib = _find_torch_lib(bin_dir)
+    if torch_lib is None:
+        names = " or ".join(_torch_lib_names())
+        raise FileNotFoundError(f"{names} not found in {bin_dir}.")
+    torch.ops.load_library(str(torch_lib))
     _LOADED = True
     return torch.ops.strata_train
 
