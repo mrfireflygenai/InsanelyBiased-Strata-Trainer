@@ -39,30 +39,36 @@ class Qwen4StagingPool:
         off = [experts_by_layer[il] for il in offload_layers if il in experts_by_layer]
         if not off:
             return None
-        mg = max(p.w_gate.numel() for p in off)
-        mu = max((0 if p.w_up is None else p.w_up.numel()) for p in off)
-        md = max(p.w_dn.numel() for p in off)
+        mg = max(p.w_gate.numel() * p.w_gate.element_size() for p in off)
+        mu = max((0 if p.w_up is None else p.w_up.numel() * p.w_up.element_size()) for p in off)
+        md = max(p.w_dn.numel() * p.w_dn.element_size() for p in off)
         return cls(mg, mu, md, device=device)
 
     def stage(self, pack: ExpertsPack) -> ExpertsPack:
-        if pack.w_gate.is_cuda:
+        if pack.w_gate.is_cuda and (pack.w_up is None or pack.w_up.is_cuda) and pack.w_dn.is_cuda:
             return pack
-        g = self.gate_buf[: pack.w_gate.numel()]
-        g.copy_(pack.w_gate, non_blocking=True)
-        u = None
-        if pack.w_up is not None:
-            assert self.up_buf is not None
-            u = self.up_buf[: pack.w_up.numel()]
-            u.copy_(pack.w_up, non_blocking=True)
-        d = self.dn_buf[: pack.w_dn.numel()]
-        d.copy_(pack.w_dn, non_blocking=True)
+        def _stage_weight(src: torch.Tensor, buf: torch.Tensor) -> torch.Tensor:
+            if src.is_cuda:
+                return src
+            dst = buf[: src.numel()].view(src.dtype)
+            dst.copy_(src.reshape(-1), non_blocking=True)
+            return dst
+
+        def _stage_scale(src: Optional[torch.Tensor]) -> Optional[torch.Tensor]:
+            if src is None or src.is_cuda:
+                return src
+            return src.to(self.device, non_blocking=True)
+
+        g = _stage_weight(pack.w_gate, self.gate_buf)
+        u = None if pack.w_up is None else _stage_weight(pack.w_up, self.up_buf)
+        d = _stage_weight(pack.w_dn, self.dn_buf)
         return ExpertsPack(
             w_gate=g,
             w_up=u,
-            s_gate=None,
-            s_up=None,
+            s_gate=_stage_scale(pack.s_gate),
+            s_up=_stage_scale(pack.s_up),
             w_dn=d,
-            s_dn=None,
+            s_dn=_stage_scale(pack.s_dn),
             gate_fmt=pack.gate_fmt,
             up_fmt=pack.up_fmt,
             dn_fmt=pack.dn_fmt,

@@ -942,9 +942,9 @@ STRATA_TRAIN_API int strata_moe_gu_swiglu_fwd(
     const size_t u_eb = packed ? ((size_t) (2 * I) * u_rb) : ((size_t) I * u_rb);
 
     const __nv_bfloat16* sg_ptr = static_cast<const __nv_bfloat16*>(s_gate_bf16);
-    const __nv_bfloat16* su_ptr = (s_up_bf16 == nullptr && sg_ptr != nullptr)
+    const __nv_bfloat16* su_ptr = (packed && sg_ptr != nullptr)
         ? (sg_ptr + I) : static_cast<const __nv_bfloat16*>(s_up_bf16);
-    const size_t sg_es = (s_up_bf16 == nullptr) ? (size_t) (2 * I) : (size_t) I;
+    const size_t sg_es = packed ? (size_t) (2 * I) : (size_t) I;
     const size_t su_es = sg_es;
 
     const dim3 grid(max_tiles, I / 64, 1);
@@ -1212,9 +1212,9 @@ STRATA_TRAIN_API int strata_moe_gu_bwd(
     const size_t u_eb = packed ? ((size_t) (2 * I) * u_rb) : ((size_t) I * u_rb);
 
     const __nv_bfloat16* sg_ptr = static_cast<const __nv_bfloat16*>(s_gate_bf16);
-    const __nv_bfloat16* su_ptr = (s_up_bf16 == nullptr && sg_ptr != nullptr)
+    const __nv_bfloat16* su_ptr = (packed && sg_ptr != nullptr)
         ? (sg_ptr + I) : static_cast<const __nv_bfloat16*>(s_up_bf16);
-    const size_t sg_es = (s_up_bf16 == nullptr) ? (size_t) (2 * I) : (size_t) I;
+    const size_t sg_es = packed ? (size_t) (2 * I) : (size_t) I;
     const size_t su_es = sg_es;
 
     if (!deterministic) {

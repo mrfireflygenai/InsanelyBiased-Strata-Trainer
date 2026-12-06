@@ -34,8 +34,27 @@ from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 from torch.utils.checkpoint import checkpoint
 
-from fla.modules import FusedRMSNormGated, ShortConvolution
-from fla.ops.kda import chunk_kda
+def _import_fla():
+    import sys
+    repo_root = str(Path(__file__).resolve().parent)
+    saved_path = list(sys.path)
+    saved_kernels = {k: v for k, v in sys.modules.items() if k == "kernels" or k.startswith("kernels.")}
+    try:
+        sys.path = [p for p in sys.path if p not in ("", repo_root)]
+        for k in list(saved_kernels):
+            sys.modules.pop(k, None)
+        from fla.modules import FusedRMSNormGated, ShortConvolution
+        from fla.ops.kda import chunk_kda
+        return FusedRMSNormGated, ShortConvolution, chunk_kda
+    finally:
+        sys.path[:] = saved_path
+        for k in list(sys.modules):
+            if k == "kernels" or k.startswith("kernels."):
+                sys.modules.pop(k, None)
+        sys.modules.update(saved_kernels)
+
+
+FusedRMSNormGated, ShortConvolution, chunk_kda = _import_fla()
 
 N_LAYERS, HIDDEN, VOCAB = 24, 1536, 157184
 CORE_START, CORE_END = 4, 20

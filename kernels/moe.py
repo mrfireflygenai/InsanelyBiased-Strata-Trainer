@@ -46,16 +46,18 @@ def pack_int8_experts(gu_q: torch.Tensor, gu_s: torch.Tensor, dn_q: torch.Tensor
     )
 
 
-def pack_gguf_experts(layer_dict: dict, device="cuda") -> ExpertsPack:
+def pack_gguf_experts(layer_dict: dict, device="cuda", scale_device=None) -> ExpertsPack:
     E, I, H = layer_dict["shapes"]["gate"]
+    sdev = device if scale_device is None else scale_device
     to_dev = (lambda t: None if t is None else (t if device == "cpu" else t.to(device, non_blocking=True)))
+    to_sdev = (lambda t: None if t is None else (t if sdev == "cpu" else t.to(sdev, non_blocking=True)))
     return ExpertsPack(
         w_gate=to_dev(layer_dict["gate_raw"]),
         w_up=to_dev(layer_dict.get("up_raw")),
-        s_gate=None,
-        s_up=None,
+        s_gate=to_sdev(layer_dict.get("gate_scale")),
+        s_up=to_sdev(layer_dict.get("up_scale")),
         w_dn=to_dev(layer_dict["down_raw"]),
-        s_dn=None,
+        s_dn=to_sdev(layer_dict.get("down_scale")),
         gate_fmt=layer_dict["gate_fmt"],
         up_fmt=layer_dict["up_fmt"],
         dn_fmt=layer_dict["down_fmt"],
