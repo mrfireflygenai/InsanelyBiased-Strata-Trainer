@@ -1,4 +1,4 @@
-// csrc/loss_kernels.cu - K3 + K4: Fused vocab-tiled lm_head loss (online logsumexp, CE, top-20+other KD,
+// train/loss_kernels.cu - K3 + K4: Fused vocab-tiled lm_head loss (online logsumexp, CE, top-20+other KD,
 // optional top-16+other stock anchor KL, zero-cancellation backward probabilities) plus deterministic fixed-tile
 // BF16 Tensor-Core GEMM for batch-invariant K3 execution.
 //

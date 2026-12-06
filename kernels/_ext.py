@@ -1,4 +1,4 @@
-"""Loader for the csrc/ CUDA training kernels (TORCH_LIBRARY + DLL path setup)."""
+"""Loader for csrc CUDA training kernels (TORCH_LIBRARY + DLL path setup)."""
 from __future__ import annotations
 
 import os
@@ -10,6 +10,12 @@ FMT_Q8_0     = 1
 FMT_Q6_K     = 2
 FMT_IQ3_XXS  = 3
 FMT_IQ3_S    = 4
+FMT_IQ2_XXS  = 5
+FMT_IQ2_XS   = 6
+FMT_IQ2_S    = 7
+FMT_IQ1_M    = 8
+FMT_Q4_K     = 9
+FMT_BF16     = 10
 
 FMT_NAMES = {
     FMT_INT8_ROW: "INT8_ROW",
@@ -17,6 +23,12 @@ FMT_NAMES = {
     FMT_Q6_K:     "Q6_K",
     FMT_IQ3_XXS:  "IQ3_XXS",
     FMT_IQ3_S:    "IQ3_S",
+    FMT_IQ2_XXS:  "IQ2_XXS",
+    FMT_IQ2_XS:   "IQ2_XS",
+    FMT_IQ2_S:    "IQ2_S",
+    FMT_IQ1_M:    "IQ1_M",
+    FMT_Q4_K:     "Q4_K",
+    FMT_BF16:     "BF16",
 }
 
 _LOADED = False
@@ -30,14 +42,12 @@ def find_bin_dir() -> Path:
         if p.is_dir():
             return p
     here = Path(__file__).resolve()
-    candidates = [
-        here.parents[1] / "csrc" / "build" / "bin",
-    ]
+    candidates = [here.parents[1] / "csrc" / "build" / "bin"]
     for c in candidates:
         if (c / "strata_train_torch.dll").exists():
             return c
     raise FileNotFoundError(
-        "strata_train_torch.dll not found. Build csrc\\build.ps1 first, "
+        "strata_train_torch.dll not found. Build csrc/build.ps1 first, "
         "or set STRATA_TRAIN_BIN."
     )
 

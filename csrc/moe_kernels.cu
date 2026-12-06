@@ -1,4 +1,4 @@
-// csrc/moe_kernels.cu - K1 + K4: Fused grouped MoE forward & backward CUDA kernels using
+// train/moe_kernels.cu - K1 + K4: Fused grouped MoE forward & backward CUDA kernels using
 // sm_80+/sm_89/sm_120 BF16 Tensor-Core MMA (mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32)
 // with on-the-fly shared-memory tile dequantization for INT8_ROW, Q8_0, Q6_K, IQ3_XXS, and IQ3_S.
 //
@@ -60,6 +60,24 @@ __device__ __forceinline__ void dequant_16_dispatch(
                 break;
             case STRATA_FMT_IQ3_S:
                 dequant_16_to_smem_bf16<STRATA_FMT_IQ3_S>(row_ptr, row_scale_f32, k_start, grid_s, dst_smem);
+                break;
+            case STRATA_FMT_IQ2_XXS:
+                dequant_16_to_smem_bf16<STRATA_FMT_IQ2_XXS>(row_ptr, row_scale_f32, k_start, nullptr, dst_smem);
+                break;
+            case STRATA_FMT_IQ2_XS:
+                dequant_16_to_smem_bf16<STRATA_FMT_IQ2_XS>(row_ptr, row_scale_f32, k_start, nullptr, dst_smem);
+                break;
+            case STRATA_FMT_IQ2_S:
+                dequant_16_to_smem_bf16<STRATA_FMT_IQ2_S>(row_ptr, row_scale_f32, k_start, nullptr, dst_smem);
+                break;
+            case STRATA_FMT_IQ1_M:
+                dequant_16_to_smem_bf16<STRATA_FMT_IQ1_M>(row_ptr, row_scale_f32, k_start, nullptr, dst_smem);
+                break;
+            case STRATA_FMT_Q4_K:
+                dequant_16_to_smem_bf16<STRATA_FMT_Q4_K>(row_ptr, row_scale_f32, k_start, nullptr, dst_smem);
+                break;
+            case STRATA_FMT_BF16:
+                dequant_16_to_smem_bf16<STRATA_FMT_BF16>(row_ptr, row_scale_f32, k_start, nullptr, dst_smem);
                 break;
             default:
                 break;
@@ -946,6 +964,12 @@ STRATA_TRAIN_API int strata_moe_gu_swiglu_fwd(
         case STRATA_FMT_Q6_K:     LAUNCH_GU_FWD(STRATA_FMT_Q6_K); break;
         case STRATA_FMT_IQ3_XXS:  LAUNCH_GU_FWD(STRATA_FMT_IQ3_XXS); break;
         case STRATA_FMT_IQ3_S:    LAUNCH_GU_FWD(STRATA_FMT_IQ3_S); break;
+        case STRATA_FMT_IQ2_XXS:  LAUNCH_GU_FWD(STRATA_FMT_IQ2_XXS); break;
+        case STRATA_FMT_IQ2_XS:   LAUNCH_GU_FWD(STRATA_FMT_IQ2_XS); break;
+        case STRATA_FMT_IQ2_S:    LAUNCH_GU_FWD(STRATA_FMT_IQ2_S); break;
+        case STRATA_FMT_IQ1_M:    LAUNCH_GU_FWD(STRATA_FMT_IQ1_M); break;
+        case STRATA_FMT_Q4_K:     LAUNCH_GU_FWD(STRATA_FMT_Q4_K); break;
+        case STRATA_FMT_BF16:     LAUNCH_GU_FWD(STRATA_FMT_BF16); break;
         default:                  LAUNCH_GU_FWD(-1); break;
     }
 #undef LAUNCH_GU_FWD
@@ -1014,6 +1038,12 @@ STRATA_TRAIN_API int strata_moe_down_fwd(
             case STRATA_FMT_Q6_K:     LAUNCH_DN_FWD(STRATA_FMT_Q6_K, true); break;
             case STRATA_FMT_IQ3_XXS:  LAUNCH_DN_FWD(STRATA_FMT_IQ3_XXS, true); break;
             case STRATA_FMT_IQ3_S:    LAUNCH_DN_FWD(STRATA_FMT_IQ3_S, true); break;
+            case STRATA_FMT_IQ2_XXS:  LAUNCH_DN_FWD(STRATA_FMT_IQ2_XXS, true); break;
+            case STRATA_FMT_IQ2_XS:   LAUNCH_DN_FWD(STRATA_FMT_IQ2_XS, true); break;
+            case STRATA_FMT_IQ2_S:    LAUNCH_DN_FWD(STRATA_FMT_IQ2_S, true); break;
+            case STRATA_FMT_IQ1_M:    LAUNCH_DN_FWD(STRATA_FMT_IQ1_M, true); break;
+            case STRATA_FMT_Q4_K:     LAUNCH_DN_FWD(STRATA_FMT_Q4_K, true); break;
+            case STRATA_FMT_BF16:     LAUNCH_DN_FWD(STRATA_FMT_BF16, true); break;
             default: set_last_error_msg("unsupported dn_fmt"); return -1;
         }
         rc = check_cuda("moe_down_fwd_kernel(det)");
@@ -1029,6 +1059,12 @@ STRATA_TRAIN_API int strata_moe_down_fwd(
             case STRATA_FMT_Q6_K:     LAUNCH_DN_FWD(STRATA_FMT_Q6_K, false); break;
             case STRATA_FMT_IQ3_XXS:  LAUNCH_DN_FWD(STRATA_FMT_IQ3_XXS, false); break;
             case STRATA_FMT_IQ3_S:    LAUNCH_DN_FWD(STRATA_FMT_IQ3_S, false); break;
+            case STRATA_FMT_IQ2_XXS:  LAUNCH_DN_FWD(STRATA_FMT_IQ2_XXS, false); break;
+            case STRATA_FMT_IQ2_XS:   LAUNCH_DN_FWD(STRATA_FMT_IQ2_XS, false); break;
+            case STRATA_FMT_IQ2_S:    LAUNCH_DN_FWD(STRATA_FMT_IQ2_S, false); break;
+            case STRATA_FMT_IQ1_M:    LAUNCH_DN_FWD(STRATA_FMT_IQ1_M, false); break;
+            case STRATA_FMT_Q4_K:     LAUNCH_DN_FWD(STRATA_FMT_Q4_K, false); break;
+            case STRATA_FMT_BF16:     LAUNCH_DN_FWD(STRATA_FMT_BF16, false); break;
             default: set_last_error_msg("unsupported dn_fmt"); return -1;
         }
         rc = check_cuda("moe_down_fwd_kernel");
@@ -1090,6 +1126,12 @@ STRATA_TRAIN_API int strata_moe_down_bwd(
         case STRATA_FMT_Q6_K:     LAUNCH_DN_BWD(STRATA_FMT_Q6_K); break;
         case STRATA_FMT_IQ3_XXS:  LAUNCH_DN_BWD(STRATA_FMT_IQ3_XXS); break;
         case STRATA_FMT_IQ3_S:    LAUNCH_DN_BWD(STRATA_FMT_IQ3_S); break;
+        case STRATA_FMT_IQ2_XXS:  LAUNCH_DN_BWD(STRATA_FMT_IQ2_XXS); break;
+        case STRATA_FMT_IQ2_XS:   LAUNCH_DN_BWD(STRATA_FMT_IQ2_XS); break;
+        case STRATA_FMT_IQ2_S:    LAUNCH_DN_BWD(STRATA_FMT_IQ2_S); break;
+        case STRATA_FMT_IQ1_M:    LAUNCH_DN_BWD(STRATA_FMT_IQ1_M); break;
+        case STRATA_FMT_Q4_K:     LAUNCH_DN_BWD(STRATA_FMT_Q4_K); break;
+        case STRATA_FMT_BF16:     LAUNCH_DN_BWD(STRATA_FMT_BF16); break;
         default: set_last_error_msg("unsupported dn_fmt"); return -1;
     }
 #undef LAUNCH_DN_BWD
@@ -1199,6 +1241,12 @@ STRATA_TRAIN_API int strata_moe_gu_bwd(
             case STRATA_FMT_Q6_K:     LAUNCH_GU_BWD(STRATA_FMT_Q6_K, true); break;
             case STRATA_FMT_IQ3_XXS:  LAUNCH_GU_BWD(STRATA_FMT_IQ3_XXS, true); break;
             case STRATA_FMT_IQ3_S:    LAUNCH_GU_BWD(STRATA_FMT_IQ3_S, true); break;
+            case STRATA_FMT_IQ2_XXS:  LAUNCH_GU_BWD(STRATA_FMT_IQ2_XXS, true); break;
+            case STRATA_FMT_IQ2_XS:   LAUNCH_GU_BWD(STRATA_FMT_IQ2_XS, true); break;
+            case STRATA_FMT_IQ2_S:    LAUNCH_GU_BWD(STRATA_FMT_IQ2_S, true); break;
+            case STRATA_FMT_IQ1_M:    LAUNCH_GU_BWD(STRATA_FMT_IQ1_M, true); break;
+            case STRATA_FMT_Q4_K:     LAUNCH_GU_BWD(STRATA_FMT_Q4_K, true); break;
+            case STRATA_FMT_BF16:     LAUNCH_GU_BWD(STRATA_FMT_BF16, true); break;
             default:                  LAUNCH_GU_BWD(-1, true); break;
         }
         rc = check_cuda("moe_gu_bwd_kernel(det)");
@@ -1213,6 +1261,12 @@ STRATA_TRAIN_API int strata_moe_gu_bwd(
             case STRATA_FMT_Q6_K:     LAUNCH_GU_BWD(STRATA_FMT_Q6_K, false); break;
             case STRATA_FMT_IQ3_XXS:  LAUNCH_GU_BWD(STRATA_FMT_IQ3_XXS, false); break;
             case STRATA_FMT_IQ3_S:    LAUNCH_GU_BWD(STRATA_FMT_IQ3_S, false); break;
+            case STRATA_FMT_IQ2_XXS:  LAUNCH_GU_BWD(STRATA_FMT_IQ2_XXS, false); break;
+            case STRATA_FMT_IQ2_XS:   LAUNCH_GU_BWD(STRATA_FMT_IQ2_XS, false); break;
+            case STRATA_FMT_IQ2_S:    LAUNCH_GU_BWD(STRATA_FMT_IQ2_S, false); break;
+            case STRATA_FMT_IQ1_M:    LAUNCH_GU_BWD(STRATA_FMT_IQ1_M, false); break;
+            case STRATA_FMT_Q4_K:     LAUNCH_GU_BWD(STRATA_FMT_Q4_K, false); break;
+            case STRATA_FMT_BF16:     LAUNCH_GU_BWD(STRATA_FMT_BF16, false); break;
             default:                  LAUNCH_GU_BWD(-1, false); break;
         }
         rc = check_cuda("moe_gu_bwd_kernel");

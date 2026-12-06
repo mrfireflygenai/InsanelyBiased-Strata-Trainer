@@ -7,7 +7,7 @@ import torch
 import torch.nn.functional as F
 
 from . import _ext
-from .routing import fused_route_and_pack
+from .routing import fused_route_and_pack, fused_softmax_route_and_pack
 
 
 @dataclass
@@ -48,16 +48,42 @@ def pack_int8_experts(gu_q: torch.Tensor, gu_s: torch.Tensor, dn_q: torch.Tensor
 
 def pack_gguf_experts(layer_dict: dict, device="cuda") -> ExpertsPack:
     E, I, H = layer_dict["shapes"]["gate"]
+    to_dev = (lambda t: None if t is None else (t if device == "cpu" else t.to(device, non_blocking=True)))
     return ExpertsPack(
-        w_gate=layer_dict["gate_raw"].to(device, non_blocking=True),
-        w_up=layer_dict["up_raw"].to(device, non_blocking=True),
+        w_gate=to_dev(layer_dict["gate_raw"]),
+        w_up=to_dev(layer_dict.get("up_raw")),
         s_gate=None,
         s_up=None,
-        w_dn=layer_dict["down_raw"].to(device, non_blocking=True),
+        w_dn=to_dev(layer_dict["down_raw"]),
         s_dn=None,
         gate_fmt=layer_dict["gate_fmt"],
         up_fmt=layer_dict["up_fmt"],
         dn_fmt=layer_dict["down_fmt"],
+        H=H,
+        I=I,
+        E=E,
+    )
+
+
+def pack_bf16_experts(w_gate: torch.Tensor, w_up: Optional[torch.Tensor], w_dn: torch.Tensor) -> ExpertsPack:
+    """Wrap native BF16 routed experts [E, I, H] / [E, 2*I, H] and [E, H, I] for H200 / unquantized runs."""
+    assert w_gate.dtype == torch.bfloat16 and w_dn.dtype == torch.bfloat16
+    if w_up is None:
+        E, two_I, H = w_gate.shape
+        I = two_I // 2
+    else:
+        assert w_up.dtype == torch.bfloat16
+        E, I, H = w_gate.shape
+    return ExpertsPack(
+        w_gate=w_gate.contiguous(),
+        w_up=None if w_up is None else w_up.contiguous(),
+        s_gate=None,
+        s_up=None,
+        w_dn=w_dn.contiguous(),
+        s_dn=None,
+        gate_fmt=_ext.FMT_BF16,
+        up_fmt=_ext.FMT_BF16,
+        dn_fmt=_ext.FMT_BF16,
         H=H,
         I=I,
         E=E,
@@ -198,6 +224,36 @@ def fused_moe_forward(
         top_k=top_k,
         n_group=n_group,
         topk_group=topk_group,
+        route_scale=route_scale,
+        tile_bm=64,
+    )
+    y = fused_moe_experts(
+        x2, w, sorted_assign, tile_map, experts, top_k=top_k, deterministic=deterministic
+    )
+    return y.view(B, T, H)
+
+
+def fused_softmax_moe_forward(
+    x: torch.Tensor,
+    router: torch.Tensor,
+    experts: ExpertsPack,
+    logit_delta=None,
+    top_k: int = 8,
+    norm_topk_prob: bool = True,
+    route_scale: float = 1.0,
+    deterministic: bool = False,
+) -> torch.Tensor:
+    """End-to-end K2(softmax) + K1 fused routed MoE forward (e.g. Qwen4-35B-A3B: E=256, top_k=8)."""
+    B, T, H = x.shape
+    x2 = x.reshape(-1, H)
+    logits = F.linear(x2.float(), router)
+    if logit_delta is not None:
+        logits = logits + (logit_delta(x2) if callable(logit_delta) else logit_delta)
+    _idx, w, _counts, _offsets, sorted_assign, _inv_perm, tile_map = fused_softmax_route_and_pack(
+        logits,
+        n_exp=experts.E,
+        top_k=top_k,
+        norm_topk_prob=norm_topk_prob,
         route_scale=route_scale,
         tile_bm=64,
     )

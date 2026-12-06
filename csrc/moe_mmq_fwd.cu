@@ -1,4 +1,4 @@
-// csrc/moe_mmq_fwd.cu - Optional Strata/llama.cpp MMQ grouped forward wrapper for benchmarking
+// train/moe_mmq_fwd.cu - Optional Strata/llama.cpp MMQ grouped forward wrapper for benchmarking
 // MMQ vs tile-dequant BF16 MMA on GGUF expert blocks (Q8_0, Q6_K, IQ3_XXS, IQ3_S).
 //
 // MMQ kernels are compiled from llama.cpp / ggml-cuda (MIT License).
@@ -66,8 +66,12 @@ ggml_type to_ggml_type(int fmt) {
     switch (fmt) {
         case STRATA_FMT_Q8_0:    return GGML_TYPE_Q8_0;
         case STRATA_FMT_Q6_K:    return GGML_TYPE_Q6_K;
+        case STRATA_FMT_Q4_K:    return GGML_TYPE_Q4_K;
         case STRATA_FMT_IQ3_XXS: return GGML_TYPE_IQ3_XXS;
         case STRATA_FMT_IQ3_S:   return GGML_TYPE_IQ3_S;
+        case STRATA_FMT_IQ2_XXS: return GGML_TYPE_IQ2_XXS;
+        case STRATA_FMT_IQ2_XS:  return GGML_TYPE_IQ2_XS;
+        case STRATA_FMT_IQ2_S:   return GGML_TYPE_IQ2_S;
         default:                 return GGML_TYPE_COUNT;
     }
 }
@@ -155,9 +159,13 @@ STRATA_TRAIN_API int strata_moe_mmq_gemm_fwd(
     int64_t blck_sz = 0;
     switch (fmt) {
         case STRATA_FMT_Q8_0:    blck_sz = QK8_0; break;
-        case STRATA_FMT_Q6_K:    blck_sz = QK_K;  break;
-        case STRATA_FMT_IQ3_XXS: blck_sz = QK_K;  break;
-        case STRATA_FMT_IQ3_S:   blck_sz = QK_K;  break;
+        case STRATA_FMT_Q6_K:
+        case STRATA_FMT_Q4_K:
+        case STRATA_FMT_IQ3_XXS:
+        case STRATA_FMT_IQ3_S:
+        case STRATA_FMT_IQ2_XXS:
+        case STRATA_FMT_IQ2_XS:
+        case STRATA_FMT_IQ2_S:   blck_sz = QK_K;  break;
         default: break;
     }
     const int64_t blocks_per_row = w_cols / blck_sz;
@@ -196,8 +204,12 @@ STRATA_TRAIN_API int strata_moe_mmq_gemm_fwd(
     switch (t) {
         case GGML_TYPE_Q8_0:    mul_mat_q_case<GGML_TYPE_Q8_0>(ctx, a, s); break;
         case GGML_TYPE_Q6_K:    mul_mat_q_case<GGML_TYPE_Q6_K>(ctx, a, s); break;
+        case GGML_TYPE_Q4_K:    mul_mat_q_case<GGML_TYPE_Q4_K>(ctx, a, s); break;
         case GGML_TYPE_IQ3_XXS: mul_mat_q_case<GGML_TYPE_IQ3_XXS>(ctx, a, s); break;
         case GGML_TYPE_IQ3_S:   mul_mat_q_case<GGML_TYPE_IQ3_S>(ctx, a, s); break;
+        case GGML_TYPE_IQ2_XXS: mul_mat_q_case<GGML_TYPE_IQ2_XXS>(ctx, a, s); break;
+        case GGML_TYPE_IQ2_XS:  mul_mat_q_case<GGML_TYPE_IQ2_XS>(ctx, a, s); break;
+        case GGML_TYPE_IQ2_S:   mul_mat_q_case<GGML_TYPE_IQ2_S>(ctx, a, s); break;
         default: break;
     }
     return check_cuda("mul_mat_q_case");

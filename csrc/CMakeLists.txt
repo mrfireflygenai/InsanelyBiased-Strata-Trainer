@@ -49,8 +49,12 @@ if(STRATA_TRAIN_WITH_MMQ)
       "${GGML_CUDA_DIR}/quantize.cu"
       "${GGML_CUDA_DIR}/template-instances/mmq-instance-q8_0.cu"
       "${GGML_CUDA_DIR}/template-instances/mmq-instance-q6_k.cu"
+      "${GGML_CUDA_DIR}/template-instances/mmq-instance-q4_k.cu"
       "${GGML_CUDA_DIR}/template-instances/mmq-instance-iq3_xxs.cu"
       "${GGML_CUDA_DIR}/template-instances/mmq-instance-iq3_s.cu"
+      "${GGML_CUDA_DIR}/template-instances/mmq-instance-iq2_xxs.cu"
+      "${GGML_CUDA_DIR}/template-instances/mmq-instance-iq2_xs.cu"
+      "${GGML_CUDA_DIR}/template-instances/mmq-instance-iq2_s.cu"
   )
 endif()
 
@@ -86,8 +90,12 @@ if(STRATA_TRAIN_WITH_MMQ)
       "${GGML_CUDA_DIR}/quantize.cu"
       "${GGML_CUDA_DIR}/template-instances/mmq-instance-q8_0.cu"
       "${GGML_CUDA_DIR}/template-instances/mmq-instance-q6_k.cu"
+      "${GGML_CUDA_DIR}/template-instances/mmq-instance-q4_k.cu"
       "${GGML_CUDA_DIR}/template-instances/mmq-instance-iq3_xxs.cu"
       "${GGML_CUDA_DIR}/template-instances/mmq-instance-iq3_s.cu"
+      "${GGML_CUDA_DIR}/template-instances/mmq-instance-iq2_xxs.cu"
+      "${GGML_CUDA_DIR}/template-instances/mmq-instance-iq2_xs.cu"
+      "${GGML_CUDA_DIR}/template-instances/mmq-instance-iq2_s.cu"
       PROPERTIES COMPILE_OPTIONS "-use_fast_math"
   )
 endif()

@@ -4,9 +4,12 @@ Training kernels and a reference trainer for mixture-of-experts language models.
 [InsanelyBiased Strata](https://github.com/tyoung515-svg/InsanelyBiasedStrata): the same quantized-expert formats the
 engine serves, but with backward passes, so adapters and healing runs train against exactly the weights you deploy.
 
-**Status: V.1 (experimental).**
+**Status: V.2 (experimental).**
 - First target: [inclusionAI/Ling-3.0-tiny](https://huggingface.co/inclusionAI/Ling-3.0-tiny) (BailingMoeV3, 8B total /
-  1.3B active, 128 experts, top-8).
+  1.3B active, 128 experts, top-8). The reference trainer is for this model.
+- **New in V.2: kernel support for Qwen4-35B-A3B** (256 experts, top-8, softmax routing, 248k vocabulary), including the
+  2-bit and 1-bit GGUF expert formats of the GSQ-RCO quants. The kernels are verified op by op against real GGUF
+  layers. An end-to-end Qwen4 training run has not been done yet (see [Changes in V.2](#changes-in-v2)).
 - Tested on Windows with CUDA 13.2, MSVC 2022 and PyTorch 2.11 (cu128), on an RTX 4070 Ti SUPER.
 - Also compiled for RTX 50-series (sm_120) but not yet run on one.
 - Other systems are untested.
@@ -49,12 +52,13 @@ About 4.7 GB of that is fixed: the model with Q3 experts. Most of the rest scale
 
 | Part | What it does |
 |---|---|
-| `csrc/` K1 | Fused grouped MoE experts, forward and input/routing-weight backward, on BF16 tensor cores. Expert tiles are dequantized in shared memory from **int8 per-row** or **native GGUF blocks (Q8_0, Q6_K, IQ3_XXS, IQ3_S)**, with no re-rounding. The experts are frozen, so there is no weight gradient. |
-| `csrc/` K2 | GPU routing (sigmoid, group-limited top-k), stable permutation and tile worklist, with no host syncs, plus the analytical routing backward. |
-| `csrc/` K3 | Fused output layer and loss over vocabulary tiles: CE + top-20 knowledge distillation (+"other" bucket) + an optional anchor KL to a reference model's top-16. The `[tokens, vocab]` logits are never stored. |
+| `csrc/` K1 | Fused grouped MoE experts, forward and input/routing-weight backward, on BF16 tensor cores. Expert tiles are dequantized in shared memory from **int8 per-row**, **BF16** or **native GGUF blocks (Q8_0, Q6_K, Q4_K, IQ3_XXS, IQ3_S, IQ2_XXS, IQ2_XS, IQ2_S, IQ1_M)**, with no re-rounding. The experts are frozen, so there is no weight gradient. |
+| `csrc/` K2 | GPU routing, stable permutation and tile worklist, with no host syncs, plus the analytical routing backward. Two routers: sigmoid group-limited top-k (Ling-3.0-tiny) and softmax top-k with optional renormalization (Qwen4, up to 256 experts). |
+| `csrc/` K3 | Fused output layer and loss over vocabulary tiles: CE + top-20 knowledge distillation (+"other" bucket) + an optional anchor KL to a reference model's top-16. The `[tokens, vocab]` logits are never stored. Verified up to a 248,320-token vocabulary. |
 | `csrc/` K4 | Deterministic mode: fixed reduction order and batch-invariant shapes, so causality and packing-isolation tests are bit-exact. |
 | `model.py`, `train.py`, `data.py` | A reference PyTorch trainer for Ling-3.0-tiny: loop adapters and matched 1-pass controls, packed sequences with exact per-segment causality, fixed token budgets, full-state resume. Kernels are behind `--moe-kernel fused --loss-kernel fused [--deterministic]`. |
-| `tests/` | Op parity, model gates (causality, isolation, identity, gradients), 600-item eval parity, training parity, speed/VRAM benchmark. |
+| `kernels/qwen4.py` | Qwen4-35B-A3B building blocks: a fused MoE block (routed experts from GGUF plus the gated shared expert), a staging pool that streams CPU-pinned expert layers through one GPU buffer, a control-vector projector that mirrors the engine's, a VRAM planner, and a helper that patches a Qwen4 model's MoE layers in place. |
+| `tests/` | Op parity, model gates (causality, isolation, identity, gradients), 600-item eval parity, training parity, speed/VRAM benchmark; Qwen4 CPU checks and GPU parity (`test_qwen4_cpu.py`, `check_qwen4_parity.py --gguf <Qwen4 GGUF>`). |
 | `sidecars/ledger/` | A Rust tool that reads run logs and only compares runs under matched-control rules: one axis at a time, matched parameter counts, verdicts against the observed seed spread. |
 
 ## Results (RTX 4070 Ti SUPER 16 GB, pack 4096 × 2)
@@ -74,6 +78,36 @@ About 4.7 GB of that is fixed: the model with Q3 experts. Most of the rest scale
 - **Training parity:** a 250k-token run on the kernels lands within 0.000002 nats/token of the reference trainer.
 
 Details: [docs/REPORT-v1.md](docs/REPORT-v1.md).
+
+## Changes in V.2
+
+**Kernels**
+- **Qwen4-35B-A3B support:** softmax top-k routing for up to 256 experts, a BF16 expert path, and the loss verified at
+  a 248,320-token vocabulary.
+- **More GGUF expert formats:** Q4_K, IQ2_XXS, IQ2_XS, IQ2_S and IQ1_M. With V.1's Q8_0, Q6_K, IQ3_XXS and IQ3_S, all
+  nine are bit-exact against ggml on the CPU.
+
+**Python**
+- **`kernels/qwen4.py`:** Qwen4 building blocks (above).
+- **GGUF loader:** reads any layer range and control-vector GGUFs.
+
+**Verified** on an RTX 4070 Ti SUPER:
+- **No change for Ling-3.0-tiny:**
+  - op parity passes;
+  - the 600-item eval matches V.1 within 0.0001 nats/token (stock and with an adapter);
+  - native IQ3 experts land within 0.0002 of the llama.cpp engine;
+  - 250k-token training parity, kernels vs reference trainer: 0.00016 nats/token apart. The backward pass is not
+    bit-deterministic, and repeat runs of one setup differ by about 0.001 at 250k.
+- **Qwen4 op parity** (forward and backward, fast and deterministic):
+  - real layers from a GSQ-RCO IQ3_XXS GGUF, covering IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_S and IQ3_XXS;
+  - real layers from a Q4_K_M GGUF;
+  - the loss at Qwen4's vocabulary, against an FP32 reference.
+- **Qwen4 VRAM plan:** for a 16 GB card, 36 of the 40 expert layers stay resident (10.9 GB) and 4 stream from pinned
+  RAM. This is computed, not yet measured in a training run.
+
+**Not done yet**
+- An end-to-end Qwen4 training run.
+- IQ4_NL, IQ4_XS and Q5_K experts.
 
 ## Build
 
@@ -139,9 +173,9 @@ redesigned loop (V3) under the same matched-control rules.
    - An int8 dp4a / FP32 path (P40, P100).
 3. **More platforms.** A Linux build (which also unlocks rented H100/H200s), then ARM Linux (DGX Spark / GB10). Later:
    Hopper-native kernels for rentals.
-4. **More models** beyond Ling-3.0-tiny: kernels for any expert size and count, starting with other MoE models
-   served by Strata. On big rented cards, 3-bit experts leave room for larger models, bigger batches, or two matched
-   runs side by side.
+4. **More models** beyond Ling-3.0-tiny. Qwen4-35B-A3B kernels landed in V.2; next is an end-to-end Qwen4 trainer,
+   then other MoE models served by Strata. On big rented cards, 3-bit experts leave room for larger models, bigger
+   batches, or two matched runs side by side.
 5. **More training methods.** LoRA and partial unfreezing on the attention and shared experts, anchored to the stock
    model, under the same matched-control rules.
 6. **Planner UI.** Choose a model, card, quant and method, and see the VRAM and time estimate before running. It will

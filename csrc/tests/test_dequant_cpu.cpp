@@ -1,4 +1,4 @@
-// csrc/tests/test_dequant_cpu.cpp - Zero-GPU CPU verification of our 16-element dequantizers
+// train/tests/test_dequant_cpu.cpp - Zero-GPU CPU verification of our 16-element dequantizers
 // (Q8_0, Q6_K, IQ3_XXS, IQ3_S) against llama.cpp's ggml-quants.c reference dequantizers.
 //
 // Quantization formats follow llama.cpp / ggml (MIT License).
@@ -87,6 +87,41 @@ bool check_format(const char* name, int K, const uint32_t* lut, RefFn ref_fn, st
                 uint16_t d = random_finite_fp16(rng);
                 memcpy(row + (size_t) ib * sizeof(block_iq3_s), &d, 2);
             }
+        } else if constexpr (FMT == STRATA_FMT_IQ2_XXS) {
+            for (int ib = 0; ib < K / QK_K; ++ib) {
+                uint16_t d = random_finite_fp16(rng);
+                memcpy(row + (size_t) ib * sizeof(block_iq2_xxs), &d, 2);
+            }
+        } else if constexpr (FMT == STRATA_FMT_IQ2_XS) {
+            for (int ib = 0; ib < K / QK_K; ++ib) {
+                uint16_t d = random_finite_fp16(rng);
+                memcpy(row + (size_t) ib * sizeof(block_iq2_xs), &d, 2);
+            }
+        } else if constexpr (FMT == STRATA_FMT_IQ2_S) {
+            for (int ib = 0; ib < K / QK_K; ++ib) {
+                uint16_t d = random_finite_fp16(rng);
+                memcpy(row + (size_t) ib * sizeof(block_iq2_s), &d, 2);
+            }
+        } else if constexpr (FMT == STRATA_FMT_IQ1_M) {
+            for (int ib = 0; ib < K / QK_K; ++ib) {
+                // Keep the 4 high nibbles of scales[0..3] (the packed fp16 scale d) finite non-NaN!
+                uint16_t d = random_finite_fp16(rng);
+                uint8_t* sc_bytes = row + (size_t) ib * sizeof(block_iq1_m) + 48;
+                uint16_t sc[4];
+                memcpy(sc, sc_bytes, 8);
+                sc[0] = (uint16_t) ((sc[0] & 0x0FFFu) | ((d & 0x000Fu) << 12));
+                sc[1] = (uint16_t) ((sc[1] & 0x0FFFu) | ((d & 0x00F0u) << 8));
+                sc[2] = (uint16_t) ((sc[2] & 0x0FFFu) | ((d & 0x0F00u) << 4));
+                sc[3] = (uint16_t) ((sc[3] & 0x0FFFu) | (d & 0xF000u));
+                memcpy(sc_bytes, sc, 8);
+            }
+        } else if constexpr (FMT == STRATA_FMT_Q4_K) {
+            for (int ib = 0; ib < K / QK_K; ++ib) {
+                uint16_t d = random_finite_fp16(rng);
+                uint16_t dm = random_finite_fp16(rng);
+                memcpy(row + (size_t) ib * sizeof(block_q4_K), &d, 2);
+                memcpy(row + (size_t) ib * sizeof(block_q4_K) + 2, &dm, 2);
+            }
         }
     }
 
@@ -118,15 +153,25 @@ int main() {
     init_fp16_table();
     std::mt19937 rng(20261206);
     bool ok = true;
-    for (int K : {512, 1536}) {
+    for (int K : {512, 1536, 2048}) {
         ok &= check_format<STRATA_FMT_Q8_0>("Q8_0", K, nullptr,
             [](const void* x, float* y, int64_t k) { dequantize_row_q8_0((const block_q8_0*) x, y, k); }, rng);
         ok &= check_format<STRATA_FMT_Q6_K>("Q6_K", K, nullptr,
             [](const void* x, float* y, int64_t k) { dequantize_row_q6_K((const block_q6_K*) x, y, k); }, rng);
+        ok &= check_format<STRATA_FMT_Q4_K>("Q4_K", K, nullptr,
+            [](const void* x, float* y, int64_t k) { dequantize_row_q4_K((const block_q4_K*) x, y, k); }, rng);
         ok &= check_format<STRATA_FMT_IQ3_XXS>("IQ3_XXS", K, iq3xxs_grid,
             [](const void* x, float* y, int64_t k) { dequantize_row_iq3_xxs((const block_iq3_xxs*) x, y, k); }, rng);
         ok &= check_format<STRATA_FMT_IQ3_S>("IQ3_S", K, iq3s_grid,
             [](const void* x, float* y, int64_t k) { dequantize_row_iq3_s((const block_iq3_s*) x, y, k); }, rng);
+        ok &= check_format<STRATA_FMT_IQ2_XXS>("IQ2_XXS", K, nullptr,
+            [](const void* x, float* y, int64_t k) { dequantize_row_iq2_xxs((const block_iq2_xxs*) x, y, k); }, rng);
+        ok &= check_format<STRATA_FMT_IQ2_XS>("IQ2_XS", K, nullptr,
+            [](const void* x, float* y, int64_t k) { dequantize_row_iq2_xs((const block_iq2_xs*) x, y, k); }, rng);
+        ok &= check_format<STRATA_FMT_IQ2_S>("IQ2_S", K, nullptr,
+            [](const void* x, float* y, int64_t k) { dequantize_row_iq2_s((const block_iq2_s*) x, y, k); }, rng);
+        ok &= check_format<STRATA_FMT_IQ1_M>("IQ1_M", K, nullptr,
+            [](const void* x, float* y, int64_t k) { dequantize_row_iq1_m((const block_iq1_m*) x, y, k); }, rng);
     }
     return ok ? 0 : 1;
 }

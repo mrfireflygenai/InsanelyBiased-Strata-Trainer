@@ -1,4 +1,4 @@
-// csrc/torch_ext.cpp - Native PyTorch TORCH_LIBRARY extension binding strata_train_kernels.dll.
+// train/torch_ext.cpp - Native PyTorch TORCH_LIBRARY extension binding strata_train_kernels.dll.
 // Compiled with host MSVC (cl.exe) against PyTorch's ATen/c10 headers (no nvcc / no Python.h required).
 // Load in Python via: torch.ops.load_library(".../strata_train_torch.dll")
 //
@@ -109,6 +109,92 @@ at::Tensor op_route_bwd(
         (int) N, (int) n_exp, (int) top_k, (float) route_scale,
         dw_c.device().index(), cur_stream(dw_c));
     check_rc(rc, "strata_route_group_topk_bwd");
+    return dlogits;
+}
+
+// K2 softmax top-k forward (Qwen4-35B-A3B: E=256, top_k=8; supports E in {64, 128, 256}, 1 <= top_k <= 16).
+// Returns (idx, w, probs_sel, counts, offsets, sorted_assign, inv_perm, tile_map).
+std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor>
+op_route_softmax_fwd(
+    const at::Tensor& logits,
+    int64_t n_exp,
+    int64_t top_k,
+    bool norm_topk_prob,
+    double route_scale,
+    int64_t tile_bm) {
+
+    TORCH_CHECK(logits.is_cuda() && logits.dtype() == at::kFloat && logits.dim() == 2 && logits.is_contiguous(),
+                "logits must be contiguous CUDA float32 [N, E]");
+    const int64_t N = logits.size(0);
+    TORCH_CHECK(logits.size(1) == n_exp, "expert count mismatch");
+
+    auto dev = logits.device();
+    auto i32 = at::TensorOptions().dtype(at::kInt).device(dev);
+    auto f32 = at::TensorOptions().dtype(at::kFloat).device(dev);
+
+    const int64_t M = N * top_k;
+    const int64_t num_blocks = std::max<int64_t>(1, (N + 63) / 64);
+    const int64_t max_tiles = (M + tile_bm - 1) / tile_bm + n_exp;
+
+    auto idx           = at::empty({N, top_k}, i32);
+    auto w             = at::empty({N, top_k}, f32);
+    auto probs_sel     = at::empty({N, top_k}, f32);
+    auto counts        = at::empty({n_exp}, i32);
+    auto offsets       = at::empty({n_exp + 1}, i32);
+    auto sorted_assign = at::empty({M}, i32);
+    auto inv_perm      = at::empty({M}, i32);
+    auto tile_map      = at::empty({max_tiles, 3}, i32);
+    auto block_hist    = at::empty({num_blocks, n_exp}, i32);
+
+    int rc = strata_route_softmax_topk_fwd(
+        logits.data_ptr<float>(),
+        idx.data_ptr<int32_t>(),
+        w.data_ptr<float>(),
+        probs_sel.data_ptr<float>(),
+        counts.data_ptr<int32_t>(),
+        offsets.data_ptr<int32_t>(),
+        sorted_assign.data_ptr<int32_t>(),
+        inv_perm.data_ptr<int32_t>(),
+        tile_map.data_ptr<int32_t>(),
+        block_hist.data_ptr<int32_t>(),
+        (int) N, (int) n_exp, (int) top_k, norm_topk_prob ? 1 : 0,
+        (float) route_scale, (int) tile_bm, (int) max_tiles,
+        dev.index(), cur_stream(logits));
+    check_rc(rc, "strata_route_softmax_topk_fwd");
+
+    return std::make_tuple(idx, w, probs_sel, counts, offsets, sorted_assign, inv_perm, tile_map);
+}
+
+// K2 softmax top-k backward: dw [N, top_k] -> dlogits [N, n_exp]
+at::Tensor op_route_softmax_bwd(
+    const at::Tensor& logits,
+    const at::Tensor& dw,
+    const at::Tensor& idx,
+    const at::Tensor& w,
+    const at::Tensor& probs_sel,
+    int64_t n_exp,
+    bool norm_topk_prob,
+    double route_scale) {
+
+    auto lg_c  = logits.contiguous();
+    auto dw_c  = dw.contiguous();
+    auto idx_c = idx.contiguous();
+    auto w_c   = w.contiguous();
+    auto ps_c  = probs_sel.contiguous();
+    const int64_t N = dw_c.size(0);
+    const int64_t top_k = dw_c.size(1);
+
+    auto dlogits = at::empty({N, n_exp}, dw_c.options());
+    int rc = strata_route_softmax_topk_bwd(
+        lg_c.data_ptr<float>(),
+        dw_c.data_ptr<float>(),
+        idx_c.data_ptr<int32_t>(),
+        w_c.data_ptr<float>(),
+        ps_c.data_ptr<float>(),
+        dlogits.data_ptr<float>(),
+        (int) N, (int) n_exp, (int) top_k, norm_topk_prob ? 1 : 0, (float) route_scale,
+        dw_c.device().index(), cur_stream(dw_c));
+    check_rc(rc, "strata_route_softmax_topk_bwd");
     return dlogits;
 }
 
@@ -488,6 +574,10 @@ TORCH_LIBRARY(strata_train, m) {
     m.def("route_fwd(Tensor logits, Tensor expert_bias, int n_exp, int top_k, int n_group, int topk_group, "
           "float route_scale, int tile_bm) -> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor)");
     m.def("route_bwd(Tensor dw, Tensor idx, Tensor w, Tensor scores_sel, int n_exp, float route_scale) -> Tensor");
+    m.def("route_softmax_fwd(Tensor logits, int n_exp, int top_k, bool norm_topk_prob, float route_scale, int tile_bm) "
+          "-> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor)");
+    m.def("route_softmax_bwd(Tensor logits, Tensor dw, Tensor idx, Tensor w, Tensor probs_sel, int n_exp, "
+          "bool norm_topk_prob, float route_scale) -> Tensor");
     m.def("moe_fwd(Tensor x, Tensor w_gate, Tensor? w_up, Tensor? s_gate, Tensor? s_up, Tensor w_dn, Tensor? s_dn, "
           "int gate_fmt, int up_fmt, int dn_fmt, Tensor w_route, Tensor sorted_assign, Tensor tile_map, "
           "int H, int I, int E, int top_k, bool save_ab, bool deterministic) -> (Tensor, Tensor)");
@@ -513,6 +603,8 @@ TORCH_LIBRARY(strata_train, m) {
 TORCH_LIBRARY_IMPL(strata_train, CUDA, m) {
     m.impl("route_fwd", &op_route_fwd);
     m.impl("route_bwd", &op_route_bwd);
+    m.impl("route_softmax_fwd", &op_route_softmax_fwd);
+    m.impl("route_softmax_bwd", &op_route_softmax_bwd);
     m.impl("moe_fwd", &op_moe_fwd);
     m.impl("moe_bwd", &op_moe_bwd);
     m.impl("moe_mmq_gemm", &op_moe_mmq_gemm);

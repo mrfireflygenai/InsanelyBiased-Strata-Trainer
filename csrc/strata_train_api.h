@@ -1,4 +1,4 @@
-// csrc/strata_train_api.h - Pure C ABI for Strata CUDA training kernels (Ling-3.0-tiny MoE, routing, loss).
+// train/strata_train_api.h - Pure C ABI for Strata CUDA training kernels (Ling-3.0-tiny MoE, routing, loss).
 //
 // Copyright (c) 2026 Strata contributors.
 // Quantization block layouts and MMQ lineage adapted from llama.cpp / ggml (MIT License).
@@ -30,6 +30,12 @@ enum StrataWeightFormat {
     STRATA_FMT_Q6_K     = 2,  // GGUF block_q6_K    (256 elems / 210 bytes)
     STRATA_FMT_IQ3_XXS  = 3,  // GGUF block_iq3_xxs (256 elems / 98 bytes)
     STRATA_FMT_IQ3_S    = 4,  // GGUF block_iq3_s   (256 elems / 110 bytes)
+    STRATA_FMT_IQ2_XXS  = 5,  // GGUF block_iq2_xxs (256 elems / 66 bytes)
+    STRATA_FMT_IQ2_XS   = 6,  // GGUF block_iq2_xs  (256 elems / 74 bytes)
+    STRATA_FMT_IQ2_S    = 7,  // GGUF block_iq2_s   (256 elems / 82 bytes)
+    STRATA_FMT_IQ1_M    = 8,  // GGUF block_iq1_m   (256 elems / 56 bytes)
+    STRATA_FMT_Q4_K     = 9,  // GGUF block_q4_K    (256 elems / 144 bytes)
+    STRATA_FMT_BF16     = 10, // native bf16 [E, N, K] (2 bytes / elem)
 };
 
 // Maximum number of sparse targets per token in K3 loss: 1 CE + 20 KD + 16 Anchor = 37.
@@ -92,6 +98,55 @@ STRATA_TRAIN_API int strata_route_group_topk_bwd(
     int N,
     int n_exp,
     int top_k,
+    float route_scale,
+    int device_index,
+    void* stream);
+
+// Softmax top-k routing (e.g. Qwen4-35B-A3B: E=256, top_k=8; supports E <= 256, top_k <= 16, power-of-two E/top_k)
+// + deterministic stable permutation + GPU tile worklist (zero host syncs).
+//   logits        [N, E] fp32
+//   idx_out       [N, top_k] int32
+//   w_out         [N, top_k] fp32 (normalized softmax weights over selected top-k if norm_topk_prob != 0, else raw softmax)
+//   probs_sel_out [N, top_k] fp32 (raw softmax probs of selected experts, saved for backward)
+//   counts_out    [E] int32
+//   offsets_out   [E + 1] int32
+//   sorted_assign [N * top_k] int32
+//   inv_perm      [N * top_k] int32
+//   tile_map      [max_tiles * 3] int32
+//   block_hist    [ceil(N / 64) * E] int32 scratch
+STRATA_TRAIN_API int strata_route_softmax_topk_fwd(
+    const float* logits,
+    int32_t* idx_out,
+    float* w_out,
+    float* probs_sel_out,
+    int32_t* counts_out,
+    int32_t* offsets_out,
+    int32_t* sorted_assign_out,
+    int32_t* inv_perm_out,
+    int32_t* tile_map_out,
+    int32_t* block_hist_scratch,
+    int N,
+    int n_exp,
+    int top_k,
+    int norm_topk_prob,
+    float route_scale,
+    int tile_bm,
+    int max_tiles,
+    int device_index,
+    void* stream);
+
+// Softmax top-k routing backward: dw [N, top_k] fp32 -> dlogits [N, E] fp32.
+STRATA_TRAIN_API int strata_route_softmax_topk_bwd(
+    const float* logits,
+    const float* dw,
+    const int32_t* idx,
+    const float* w,
+    const float* probs_sel,
+    float* dlogits_out,
+    int N,
+    int n_exp,
+    int top_k,
+    int norm_topk_prob,
     float route_scale,
     int device_index,
     void* stream);
