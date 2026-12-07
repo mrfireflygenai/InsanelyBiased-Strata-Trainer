@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Strata Trainer — Local WebUI</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+          <div class="brand-title">InsanelyBiased Strata Trainer</div>
+          <div class="brand-sub">Autonomous Local WebUI • Qwen4 / Ling • <span id="hdr-brand-vram">VRAM Guard</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <div class="gpu-pill" id="header-gpu">
+        <span class="gpu-label">VRAM</span>
+        <div class="vram-bar-mini">
+          <div class="vram-fill" id="hdr-vram-fill" style="width: 0%"></div>
+        </div>
+        <span class="mono" id="hdr-vram-text">— / — GB</span>
+        <span class="sep">|</span>
+        <span class="mono temp-badge" id="hdr-temp-text">— °C</span>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="status-pill" id="pill-server">
+        <span class="dot dot-idle" id="dot-server"></span>
+        <span id="pill-server-text">llama-server: stopped</span>
+      </div>
+      <div class="status-pill" id="pill-train">
+        <span class="dot dot-idle" id="dot-train"></span>
+        <span id="pill-train-text">train.py: idle</span>
+      </div>
+    </div>
+  </header>
+
+  <nav class="tabbar" role="tablist">
+    <button class="tab-btn active" data-tab="inference" role="tab" aria-selected="true">
+      1. Inference &amp; LoRA <span class="tab-sub">(Server &amp; A/B Test)</span>
+    </button>
+    <button class="tab-btn" data-tab="training" role="tab" aria-selected="false">
+      2. Training <span class="tab-sub">(Live Metrics &amp; Charts)</span>
+    </button>
+    <button class="tab-btn" data-tab="checkpoints" role="tab" aria-selected="false">
+      3. Checkpoints &amp; GGUF Export <span class="tab-sub">(delta_err &amp; CLI)</span>
+    </button>
+  </nav>
+
+  <main class="container">
+    <!-- ================================================================ -->
+    <!-- TAB 1: INFERENCE & LORA SERVER + A/B TEST                        -->
+    <!-- ================================================================ -->
+    <section id="tab-inference" class="tab-panel active">
+      <div id="oom-banner-inference" class="alert alert-danger hidden">
+        <strong>OOM Guard (<span class="vram-guard-total">VRAM</span>):</strong> <code>train.py</code> is currently running
+        (<span id="oom-train-pid"></span>). Starting or restarting <code>llama-server</code> is blocked until training stops.
+      </div>
+
+      <div class="grid-2-asym">
+        <!-- Server Config Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2><code>llama-server</code> Control</h2>
+              <p class="muted">Single server instance (VRAM OOM Guard)</p>
+            </div>
+            <div class="row-gap-sm">
+              <span class="badge badge-neutral" id="srv-status-badge">Stopped</span>
+              <span class="mono muted small" id="srv-pid-label"></span>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <div class="field span-2">
+              <label for="srv-binary"><code>llama-server</code> Binary</label>
+              <input type="text" id="srv-binary" class="mono" placeholder="llama-server (auto via PATH / LLAMA_SERVER_BIN, or /path/to/llama-server)">
+              <div class="small muted mt-4" id="srv-binary-hint"></div>
+            </div>
+
+            <div class="field span-2">
+              <div class="label-row">
+                <label for="srv-model">Base GGUF Model (<code>-m</code>)</label>
+                <button type="button" class="btn-link" id="btn-rescan-models">Rescan</button>
+              </div>
+              <div class="input-with-select">
+                <select id="srv-model-select" title="Quick-select discovered GGUF model"></select>
+                <input type="text" id="srv-model" class="mono" placeholder="/path/to/Qwen4-35B-A3B.gguf">
+              </div>
+            </div>
+
+            <div class="field span-2">
+              <div class="label-row">
+                <label for="srv-lora">LoRA Adapter from <code>runs/</code> (<code>--lora-scaled</code>)</label>
+                <button type="button" class="btn-link" id="btn-rescan-lora">Scan runs/*.gguf</button>
+              </div>
+              <select id="srv-lora" class="mono">
+                <option value="">No LoRA</option>
+              </select>
+            </div>
+
+            <div class="field span-2">
+              <div class="label-row">
+                <label for="srv-lora-scale">LoRA Scale (<code>--lora-scaled</code>)</label>
+                <div class="row-gap-sm">
+                  <input type="number" id="srv-lora-scale-num" min="0" max="2" step="0.05" value="0.7" class="num-inline mono">
+                </div>
+              </div>
+              <div class="slider-row">
+                <span class="mono muted small">0.0</span>
+                <input type="range" id="srv-lora-scale" min="0" max="2" step="0.05" value="0.7">
+                <span class="mono muted small">2.0</span>
+              </div>
+            </div>
+
+            <div class="field span-2">
+              <label class="checkbox-label">
+                <input type="checkbox" id="srv-override-kv" checked>
+                <span>Override pre-tokenizer template: <code>--override-kv tokenizer.ggml.pre=str:qwen35</code></span>
+              </label>
+            </div>
+
+            <div class="field">
+              <label for="srv-ctx">Context Size (<code>-c</code>)</label>
+              <input type="number" id="srv-ctx" value="8192" min="256" step="256" class="mono">
+            </div>
+
+            <div class="field">
+              <label for="srv-ngl">GPU Layers (<code>-ngl</code>)</label>
+              <input type="number" id="srv-ngl" value="99" min="0" max="999" class="mono">
+            </div>
+
+            <div class="field">
+              <label for="srv-port">Port (<code>--port</code>)</label>
+              <input type="number" id="srv-port" value="8080" min="1024" max="65535" class="mono">
+            </div>
+
+            <div class="field">
+              <label for="srv-ot">CPU Tensor Offload (<code>-ot</code>)</label>
+              <input type="text" id="srv-ot" class="mono" placeholder="e.g. \.ffn_.*_exps\.=CPU">
+            </div>
+
+            <div class="field span-2">
+              <label for="srv-extra">Extra Arguments (optional)</label>
+              <input type="text" id="srv-extra" class="mono" placeholder="e.g. --jinja -fa on -np 1">
+            </div>
+          </div>
+
+          <div class="btn-row wrap mt-12">
+            <button type="button" class="btn btn-primary" id="btn-srv-start">Start Server</button>
+            <button type="button" class="btn btn-danger" id="btn-srv-stop" disabled>Stop Server</button>
+            <button type="button" class="btn btn-accent" id="btn-srv-restart">Apply Scale / Restart</button>
+            <button type="button" class="btn btn-secondary" id="btn-srv-script">Generate run_server.sh</button>
+          </div>
+
+          <div id="srv-error-box" class="alert alert-danger hidden mt-12"></div>
+
+          <details class="console-details mt-12" id="srv-log-details" open>
+            <summary><code>llama-server</code> Log <span class="muted small" id="srv-uptime-label"></span></summary>
+            <pre class="console-box" id="srv-console">Waiting for llama-server to start...</pre>
+          </details>
+        </div>
+
+        <!-- A/B Playground Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Interactive A/B Test (Playground)</h2>
+              <p class="muted">Proxies to <code>http://127.0.0.1:&lt;port&gt;/v1/chat/completions</code> • strictly 1 server instance</p>
+            </div>
+            <div class="row-gap-sm">
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-ab-swap" title="Swap columns A and B">A ↔ B</button>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-ab-clear">Clear</button>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <div class="field span-2">
+              <label for="ab-system">System Prompt</label>
+              <textarea id="ab-system" rows="2" placeholder="Optional system prompt (e.g., Respond in vivid literary prose.)"></textarea>
+            </div>
+
+            <div class="field span-2">
+              <label for="ab-prompt">User Prompt</label>
+              <textarea id="ab-prompt" rows="3" placeholder="Enter a prompt to generate and compare (Ctrl+Enter to send)...">Describe an autumn evening in a small coastal town.</textarea>
+            </div>
+
+            <div class="field">
+              <div class="label-row">
+                <label for="ab-seed">Fixed Seed</label>
+                <button type="button" class="btn-link" id="btn-random-seed">Random</button>
+              </div>
+              <input type="number" id="ab-seed" value="42" class="mono">
+            </div>
+
+            <div class="field">
+              <label for="ab-max-tokens">Max Tokens</label>
+              <input type="number" id="ab-max-tokens" value="512" min="16" max="8192" step="32" class="mono">
+            </div>
+
+            <div class="field">
+              <label for="ab-temp">Temperature</label>
+              <input type="number" id="ab-temp" value="0.7" min="0" max="2" step="0.05" class="mono">
+            </div>
+
+            <div class="field">
+              <label for="ab-top-p">Top-p</label>
+              <input type="number" id="ab-top-p" value="0.9" min="0.05" max="1" step="0.05" class="mono">
+            </div>
+          </div>
+
+          <div class="btn-row wrap mt-12">
+            <button type="button" class="btn btn-primary" id="btn-chat-send">Send (shift B → A)</button>
+            <button type="button" class="btn btn-secondary" id="btn-chat-to-a">Send to Column A</button>
+            <button type="button" class="btn btn-secondary" id="btn-chat-to-b">Send to Column B</button>
+            <button type="button" class="btn btn-accent" id="btn-auto-ab" title="Sequential single-server run: Base in A, then restart with LoRA in B">
+              Auto A/B: Base → LoRA (1 server)
+            </button>
+            <button type="button" class="btn btn-danger hidden" id="btn-auto-ab-cancel">Cancel A/B</button>
+          </div>
+
+          <div id="ab-status-bar" class="alert alert-info hidden mt-12"></div>
+
+          <div class="ab-columns mt-12">
+            <div class="ab-col" id="ab-col-a">
+              <div class="ab-col-header">
+                <div>
+                  <span class="ab-tag ab-tag-a">Column A (Previous / Base)</span>
+                  <div class="small muted mono mt-4" id="ab-meta-a">No data</div>
+                </div>
+                <button type="button" class="btn btn-xs btn-secondary" id="btn-copy-a">Copy</button>
+              </div>
+              <div class="ab-metrics mono" id="ab-stats-a">—</div>
+              <details class="reasoning-box hidden" id="ab-reason-wrap-a">
+                <summary>Reasoning (&lt;think&gt;)</summary>
+                <pre id="ab-reason-a"></pre>
+              </details>
+              <div class="ab-output" id="ab-output-a"><span class="muted">Output will appear here.</span></div>
+            </div>
+
+            <div class="ab-col" id="ab-col-b">
+              <div class="ab-col-header">
+                <div>
+                  <span class="ab-tag ab-tag-b">Column B (Current / With LoRA)</span>
+                  <div class="small muted mono mt-4" id="ab-meta-b">No data</div>
+                </div>
+                <button type="button" class="btn btn-xs btn-secondary" id="btn-copy-b">Copy</button>
+              </div>
+              <div class="ab-metrics mono" id="ab-stats-b">—</div>
+              <details class="reasoning-box hidden" id="ab-reason-wrap-b">
+                <summary>Reasoning (&lt;think&gt;)</summary>
+                <pre id="ab-reason-b"></pre>
+              </details>
+              <div class="ab-output" id="ab-output-b"><span class="muted">Current output will appear here.</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- TAB 2: TRAINING & REAL-TIME CHARTS                               -->
+    <!-- ================================================================ -->
+    <section id="tab-training" class="tab-panel">
+      <div id="oom-banner-training" class="alert alert-danger hidden">
+        <strong>OOM Guard (<span class="vram-guard-total">VRAM</span>):</strong> <code>llama-server</code> is currently running
+        (<span id="oom-srv-pid"></span>). Starting <code>train.py</code> is blocked until the server on Tab 1 is stopped.
+      </div>
+
+      <div class="grid-train">
+        <!-- Left column: Training Form -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2><code>train.py</code> Parameters</h2>
+              <p class="muted">Exact CLI arguments passed to the training script</p>
+            </div>
+            <span class="badge badge-neutral" id="trn-status-badge">Idle</span>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="trn-model">Architecture (<code>--model</code>)</label>
+              <select id="trn-model">
+                <option value="qwen4" selected>qwen4 (LoRA)</option>
+                <option value="ling">ling (loop / onepass / lora)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="trn-run-name">Run Name (<code>--out runs/&lt;name&gt;</code>)</label>
+              <input type="text" id="trn-run-name" class="mono" value="qwen4-ui-run" placeholder="qwen4-lora-exp1">
+              <div class="small muted mt-4" id="trn-resume-hint"></div>
+            </div>
+
+            <div class="field span-2 qwen4-only">
+              <label for="trn-gguf">Base GGUF (<code>--gguf</code>)</label>
+              <div class="input-with-select">
+                <select id="trn-gguf-select" title="Select GGUF model"></select>
+                <input type="text" id="trn-gguf" class="mono" placeholder="/path/to/Qwen4-35B-A3B.gguf">
+              </div>
+            </div>
+
+            <div class="field span-2">
+              <label for="trn-train-txt">Training Dataset <code>--train-txt</code> (<code>.txt</code> / <code>.jsonl</code>)</label>
+              <div class="input-with-select">
+                <select id="trn-train-select" title="Select file from data/"></select>
+                <input type="text" id="trn-train-txt" class="mono" value="data/train.txt" placeholder="data/train.txt">
+              </div>
+            </div>
+
+            <div class="field span-2">
+              <label for="trn-eval-txt">Validation Dataset <code>--eval-txt</code> (optional)</label>
+              <div class="input-with-select">
+                <select id="trn-eval-select" title="Select eval file from data/"></select>
+                <input type="text" id="trn-eval-txt" class="mono" value="data/eval.txt" placeholder="data/eval.txt (or leave empty)">
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="trn-lr">Learning Rate (<code>--lr</code>)</label>
+              <input type="number" id="trn-lr" value="0.0001" step="0.00001" class="mono">
+            </div>
+
+            <div class="field">
+              <label for="trn-epochs">Epochs (<code>--epochs</code>, 0 = use budget)</label>
+              <input type="number" id="trn-epochs" value="2" min="0" step="0.5" class="mono">
+            </div>
+
+            <div class="field">
+              <label for="trn-pack-len">Pack Length (<code>--pack-len</code>)</label>
+              <input type="number" id="trn-pack-len" value="2048" min="128" step="256" class="mono">
+            </div>
+
+            <div class="field">
+              <label for="trn-accum">Grad Accum / Batch Packs (<code>--accum</code>)</label>
+              <input type="number" id="trn-accum" value="2" min="1" step="1" class="mono">
+            </div>
+
+            <div class="field qwen4-only">
+              <label for="trn-lora-rank">LoRA Rank (<code>--lora-rank</code>)</label>
+              <input type="number" id="trn-lora-rank" value="16" min="1" max="256" class="mono">
+            </div>
+
+            <div class="field qwen4-only">
+              <label for="trn-lora-alpha">LoRA Alpha (<code>--lora-alpha</code>)</label>
+              <input type="number" id="trn-lora-alpha" value="32" min="1" step="1" class="mono">
+            </div>
+
+            <div class="field qwen4-only">
+              <label>LoRA Targets (<code>--lora-targets</code>)</label>
+              <div class="row-gap-md mt-4">
+                <label class="checkbox-label"><input type="checkbox" id="trn-tgt-attn" checked> <code>attn</code></label>
+                <label class="checkbox-label"><input type="checkbox" id="trn-tgt-shared" checked> <code>shared</code></label>
+              </div>
+            </div>
+
+            <div class="field qwen4-only">
+              <label for="trn-vram-budget">VRAM Budget GB (<code>--vram-budget</code>)</label>
+              <input type="number" id="trn-vram-budget" min="1" step="0.5" class="mono" placeholder="auto">
+            </div>
+
+            <div class="field">
+              <label for="trn-moe-kernel">MoE Kernel (<code>--moe-kernel</code>)</label>
+              <select id="trn-moe-kernel" class="mono">
+                <option value="fused" selected>fused</option>
+                <option value="ref">ref</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="trn-loss-kernel">Loss Kernel (<code>--loss-kernel</code>)</label>
+              <select id="trn-loss-kernel" class="mono">
+                <option value="fused" selected>fused</option>
+                <option value="ref">ref</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="trn-ckpt-every">Checkpoint Every N Steps (<code>--ckpt-every</code>)</label>
+              <input type="number" id="trn-ckpt-every" value="50" min="1" class="mono">
+            </div>
+
+            <div class="field">
+              <label for="trn-max-steps">Max Steps (<code>--max-steps</code>, 0 = unlimited)</label>
+              <input type="number" id="trn-max-steps" value="0" min="0" class="mono">
+            </div>
+          </div>
+
+          <details class="advanced-box mt-12">
+            <summary>Advanced <code>train.py</code> Parameters</summary>
+            <div class="form-grid mt-12">
+              <div class="field">
+                <label for="trn-budget">Token Budget (<code>--budget</code>, when epochs=0)</label>
+                <input type="number" id="trn-budget" value="2000000" min="1000" step="10000" class="mono">
+              </div>
+              <div class="field">
+                <label for="trn-warm">Warmup Fraction (<code>--warm</code>)</label>
+                <input type="number" id="trn-warm" value="0.05" min="0" max="1" step="0.01" class="mono">
+              </div>
+              <div class="field span-2">
+                <label for="trn-eval-at">Eval Token Milestones (<code>--eval-at</code>, comma-separated)</label>
+                <input type="text" id="trn-eval-at" value="0" class="mono" placeholder="0,300000,590000">
+              </div>
+              <div class="field span-2">
+                <label for="trn-tokenizer">Tokenizer (<code>--tokenizer</code>, default: <code>&lt;gguf_dir&gt;/tokenizer.json</code>)</label>
+                <input type="text" id="trn-tokenizer" class="mono" placeholder="(auto from GGUF directory)">
+              </div>
+              <div class="field">
+                <label for="trn-init-seed">Init Seed (<code>--init-seed</code>)</label>
+                <input type="number" id="trn-init-seed" value="1" class="mono">
+              </div>
+              <div class="field">
+                <label for="trn-data-seed">Data Seed (<code>--data-seed</code>)</label>
+                <input type="number" id="trn-data-seed" value="1" class="mono">
+              </div>
+              <div class="field">
+                <label for="trn-ce-w">CE Weight (<code>--ce-w</code>)</label>
+                <input type="number" id="trn-ce-w" value="1.0" step="0.1" class="mono">
+              </div>
+              <div class="field">
+                <label for="trn-kd-w">KD Weight (<code>--kd-w</code>)</label>
+                <input type="number" id="trn-kd-w" value="1.0" step="0.1" class="mono">
+              </div>
+              <div class="field span-2">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="trn-deterministic">
+                  <span><code>--deterministic</code> (K4 deterministic kernels)</span>
+                </label>
+              </div>
+
+              <!-- Ling-specific args -->
+              <div class="field ling-only hidden">
+                <label for="trn-arm">Arm (<code>--arm</code>)</label>
+                <select id="trn-arm" class="mono">
+                  <option value="loop">loop</option>
+                  <option value="onepass">onepass</option>
+                  <option value="lora">lora</option>
+                </select>
+              </div>
+              <div class="field ling-only hidden">
+                <label for="trn-site-kind">Site Kind (<code>--site-kind</code>)</label>
+                <select id="trn-site-kind" class="mono">
+                  <option value="lowrank">lowrank</option>
+                  <option value="rel">rel</option>
+                  <option value="gate">gate</option>
+                </select>
+              </div>
+              <div class="field ling-only hidden">
+                <label for="trn-rank">Rank (<code>--rank</code>)</label>
+                <input type="number" id="trn-rank" value="64" class="mono">
+              </div>
+              <div class="field ling-only hidden">
+                <label for="trn-ctl-rank">Ctl Rank (<code>--ctl-rank</code>)</label>
+                <input type="number" id="trn-ctl-rank" value="128" class="mono">
+              </div>
+              <div class="field ling-only hidden">
+                <label for="trn-router-rank">Router Rank (<code>--router-rank</code>)</label>
+                <input type="number" id="trn-router-rank" value="0" class="mono">
+              </div>
+              <div class="field ling-only hidden">
+                <label for="trn-down-lr-mult">Down LR Mult (<code>--down-lr-mult</code>)</label>
+                <input type="number" id="trn-down-lr-mult" value="4.0" step="0.5" class="mono">
+              </div>
+              <div class="field ling-only hidden">
+                <label for="trn-q-lr-mult">Q LR Mult (<code>--q-lr-mult</code>)</label>
+                <input type="number" id="trn-q-lr-mult" value="1.0" step="0.5" class="mono">
+              </div>
+              <div class="field ling-only hidden">
+                <label for="trn-caches">Caches (<code>--caches</code>)</label>
+                <input type="text" id="trn-caches" value="train.pt" class="mono">
+              </div>
+              <div class="field span-2 ling-only hidden">
+                <label for="trn-experts">Experts (<code>--experts</code>)</label>
+                <input type="text" id="trn-experts" class="mono" placeholder="path to .pt int8 or .gguf">
+              </div>
+            </div>
+          </details>
+
+          <div class="btn-row wrap mt-12">
+            <button type="button" class="btn btn-primary" id="btn-trn-start">Start Training</button>
+            <button type="button" class="btn btn-danger" id="btn-trn-stop" disabled>Stop Training</button>
+            <button type="button" class="btn btn-secondary" id="btn-trn-script">Generate train.sh</button>
+          </div>
+
+          <div id="trn-error-box" class="alert alert-danger hidden mt-12"></div>
+        </div>
+
+        <!-- Right column: Telemetry, GPU Panel, Native Canvas Charts & Live Console -->
+        <div class="col-stack">
+          <!-- GPU Telemetry Panel -->
+          <div class="card">
+            <div class="card-header compact">
+              <h2 id="gpu-panel-title">GPU Telemetry (nvidia-smi)</h2>
+              <span class="mono small muted" id="gpu-panel-status">Polling every 1.5s</span>
+            </div>
+            <div class="gpu-panel-body">
+              <div class="gpu-vram-block">
+                <div class="label-row">
+                  <span class="small muted">VRAM Usage</span>
+                  <span class="mono strong" id="gpu-vram-big">— / — GB (0%)</span>
+                </div>
+                <div class="vram-bar-lg">
+                  <div class="vram-fill" id="gpu-vram-fill-lg" style="width: 0%"></div>
+                </div>
+              </div>
+              <div class="gpu-temp-block">
+                <div class="small muted">GPU Temperature</div>
+                <div class="gpu-temp-val mono" id="gpu-temp-big">— °C</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Source Run Selector & KPI Strip -->
+          <div class="card">
+            <div class="card-header compact">
+              <div class="row-gap-sm wrap">
+                <h2>Charts &amp; Metrics</h2>
+                <select id="trn-history-select" class="mono select-sm" title="View live run or saved run history"></select>
+              </div>
+              <div class="row-gap-sm">
+                <label class="small muted" for="ema-alpha-slider">EMA α:</label>
+                <input type="range" id="ema-alpha-slider" min="0.05" max="0.8" step="0.05" value="0.25" style="width:88px">
+                <span class="mono small" id="ema-alpha-val">0.25</span>
+              </div>
+            </div>
+
+            <div class="kpi-grid mt-8">
+              <div class="kpi">
+                <div class="kpi-label">Step / Epoch</div>
+                <div class="kpi-val mono" id="kpi-step">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Tokens / Progress</div>
+                <div class="kpi-val mono" id="kpi-tok">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Loss (CE) / EMA</div>
+                <div class="kpi-val mono" id="kpi-loss">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Throughput (tok/s)</div>
+                <div class="kpi-val mono" id="kpi-tps">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">LR / Grad Norm</div>
+                <div class="kpi-val mono" id="kpi-lr">—</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Eval NLL / PPL</div>
+                <div class="kpi-val mono" id="kpi-eval">—</div>
+              </div>
+            </div>
+
+            <div class="progress-wrap mt-8">
+              <div class="progress-bar">
+                <div class="progress-fill" id="trn-progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <!-- Native HTML5 Canvas Charts -->
+            <div class="charts-grid mt-12">
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="strong">Loss + EMA</span>
+                  <div class="chart-legend">
+                    <span class="leg-item"><i class="sw sw-loss"></i>CE Loss</span>
+                    <span class="leg-item"><i class="sw sw-ema"></i>EMA</span>
+                    <span class="leg-item"><i class="sw sw-eval"></i>Eval NLL</span>
+                  </div>
+                </div>
+                <div class="canvas-wrap">
+                  <canvas id="chart-loss"></canvas>
+                </div>
+              </div>
+
+              <div class="chart-card">
+                <div class="chart-header">
+                  <span class="strong">Training Speed (tok/s)</span>
+                  <div class="chart-legend">
+                    <span class="leg-item"><i class="sw sw-tps"></i>lab_tok_s</span>
+                    <span class="leg-item"><i class="sw sw-tps-avg"></i>Average</span>
+                  </div>
+                </div>
+                <div class="canvas-wrap">
+                  <canvas id="chart-speed"></canvas>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Training Console -->
+          <div class="card">
+            <div class="card-header compact">
+              <h2>Training Console (<code>stdout / stderr</code>)</h2>
+              <div class="row-gap-md">
+                <span class="mono small muted" id="trn-pid-label"></span>
+                <label class="checkbox-label small">
+                  <input type="checkbox" id="trn-autoscroll" checked>
+                  <span>Auto-scroll</span>
+                </label>
+              </div>
+            </div>
+            <pre class="console-box console-tall" id="trn-console">Waiting for train.py logs...</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- TAB 3: CHECKPOINTS & GGUF EXPORT                                 -->
+    <!-- ================================================================ -->
+    <section id="tab-checkpoints" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2><code>export_lora_gguf.py</code> Settings</h2>
+            <p class="muted">Convert <code>.safetensors</code> checkpoints from <code>runs/</code> into LoRA GGUF files for <code>llama-server</code></p>
+          </div>
+          <button type="button" class="btn btn-secondary" id="btn-refresh-ckpts">Refresh Checkpoints</button>
+        </div>
+
+        <div class="form-grid-4">
+          <div class="field span-2">
+            <label for="exp-base-gguf">Base GGUF (<code>--base-gguf</code>)</label>
+            <div class="input-with-select">
+              <select id="exp-base-select" title="Select base GGUF model"></select>
+              <input type="text" id="exp-base-gguf" class="mono" placeholder="/path/to/Qwen4-35B-A3B.gguf">
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="exp-outtype">Weight Type (<code>--outtype</code>)</label>
+            <select id="exp-outtype" class="mono">
+              <option value="f32" selected>f32 (highest precision)</option>
+              <option value="f16">f16 (smaller size)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="exp-alpha">Override <code>--alpha</code> (empty = auto)</label>
+            <input type="number" id="exp-alpha" step="1" class="mono" placeholder="from metadata">
+          </div>
+        </div>
+
+        <div class="row-gap-md mt-8 wrap">
+          <label class="checkbox-label">
+            <input type="checkbox" id="exp-verify" checked>
+            <span>Run post-export verification with <code>delta_err</code> check (omit <code>--no-verify</code>)</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="exp-use-run-hint" checked>
+            <span>Auto-fill base GGUF from run <code>log.jsonl</code> (if found)</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-header compact">
+          <h2>Discovered Checkpoints (<code>runs/**/*.safetensors</code>)</h2>
+          <span class="mono small muted" id="ckpt-count-label">0 files</span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Run / File</th>
+                <th>Step / Tokens</th>
+                <th>LoRA Metadata</th>
+                <th>Size</th>
+                <th>Modified</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="ckpt-tbody">
+              <tr><td colspan="6" class="muted center">Scanning runs/...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card mt-16">
+        <div class="card-header compact">
+          <div>
+            <h2>Export Status &amp; <code>delta_err</code> Verification</h2>
+            <p class="muted mono small" id="exp-target-info">No export started yet</p>
+          </div>
+          <div class="row-gap-sm">
+            <span class="badge badge-neutral" id="exp-status-badge">Idle</span>
+            <span class="badge badge-neutral hidden" id="exp-delta-badge"></span>
+          </div>
+        </div>
+
+        <div id="exp-error-box" class="alert alert-danger hidden mt-8"></div>
+
+        <div id="exp-delta-wrap" class="table-wrap mt-12 hidden">
+          <table class="data-table compact-table">
+            <thead>
+              <tr>
+                <th>GGUF Tensor</th>
+                <th>GGUF Rank</th>
+                <th><code>delta_err</code></th>
+                <th><code>full_mm_err</code></th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="exp-delta-tbody"></tbody>
+          </table>
+        </div>
+
+        <pre class="console-box mt-12" id="exp-console">export_lora_gguf.py output will appear here once an export starts...</pre>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal for generated bash scripts -->
+  <div id="script-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="modal-backdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h3 id="modal-title">Generated Script</h3>
+          <div class="mono small muted" id="modal-path"></div>
+        </div>
+        <button type="button" class="btn btn-sm btn-secondary" id="modal-close">Close</button>
+      </div>
+      <pre class="console-box modal-code" id="modal-code"></pre>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" id="modal-copy">Copy Script</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>
