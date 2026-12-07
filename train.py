@@ -21,7 +21,7 @@ from torch.utils.checkpoint import checkpoint
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import model as M  # noqa: E402
-from data import packs, collate  # noqa: E402
+from data import packs, collate, load_plain_text_examples  # noqa: E402
 
 GAP_ITEMS = Path(os.environ.get("LING_EVAL_ITEMS", ROOT / "data" / "eval" / "items.jsonl"))
 CACHE_DIR = Path(os.environ.get("LING_CACHE_DIR", ROOT / "cache"))
@@ -64,7 +64,7 @@ def pack_loss(m, ids, labels, kd, seg, grad=True, chunk=1024, zero_msg=False, T=
         from kernels.loss import fused_pack_loss
         return fused_pack_loss(m, ids, labels, kd, seg, grad=grad, zero_msg=zero_msg, T=T,
                                anchor=anchor, deterministic=deterministic)
-    ctx = M.Ctx(seg, "cuda")
+    ctx = m.make_ctx(seg, "cuda") if hasattr(m, "make_ctx") else M.Ctx(seg, "cuda")
     h = m.hidden(ids, ctx, T=T, grad=grad, zero_msg=zero_msg)[0]
     ce_t, kl_t = 0.0, 0.0
     for s in range(0, h.shape[0], chunk):
@@ -144,10 +144,48 @@ def evaluate(m, items, T=None, zero_msg=False, pack_len=8192):
     return out
 
 
+@torch.no_grad()
+def evaluate_text(m, eval_examples, pack_len, loss_kernel="fused", deterministic=False):
+    """Evaluate pure Cross-Entropy NLL over plain-text examples."""
+    tot_nll, tot_tok = 0.0, 0
+    cur, n = [], 0
+
+    def _run_pack(idx_list):
+        nonlocal tot_nll, tot_tok
+        ids, labels, seg, _kd = collate(eval_examples, idx_list)
+        ids, labels = ids.cuda(), labels.cuda()
+        ce, _ = pack_loss(m, ids, labels, None, seg, grad=False,
+                          loss_kernel=loss_kernel, deterministic=deterministic)
+        tot_nll += float(ce)
+        tot_tok += int((labels != -100).sum())
+
+    for i, ex in enumerate(eval_examples):
+        L = len(ex["ids"])
+        if cur and n + L > pack_len:
+            _run_pack(cur)
+            cur, n = [], 0
+        cur.append(i)
+        n += L
+    if cur:
+        _run_pack(cur)
+    nll = tot_nll / max(1, tot_tok)
+    return {"nll": round(nll, 6), "ppl": round(math.exp(min(nll, 20.0)), 4), "tokens": tot_tok}
+
+
 # ------------------------------------------------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arm", choices=["loop", "onepass"], required=True)
+    ap.add_argument("--model", choices=["ling", "qwen4"], default=None)
+    ap.add_argument("--arm", choices=["loop", "onepass", "lora"], default=None)
+    ap.add_argument("--gguf", default=None, help="Path to Qwen4 GGUF file (direct GGUF loading)")
+    ap.add_argument("--tokenizer", default=None, help="Path to tokenizer.json (defaults to <gguf_dir>/tokenizer.json)")
+    ap.add_argument("--train-txt", default=None, help="Plain-text training file (Cross-Entropy only)")
+    ap.add_argument("--eval-txt", default=None, help="Plain-text evaluation file (Cross-Entropy only)")
+    ap.add_argument("--epochs", type=float, default=0.0, help="Override --budget using N epochs of --train-txt")
+    ap.add_argument("--lora-rank", type=int, default=16)
+    ap.add_argument("--lora-alpha", type=float, default=32.0)
+    ap.add_argument("--lora-targets", default="attn,shared", help="Comma list: attn, shared")
+    ap.add_argument("--vram-budget", type=float, default=19.0, help="Target VRAM budget (GB) for Qwen4 expert residency")
     ap.add_argument("--rank", type=int, default=64)
     ap.add_argument("--ctl-rank", type=int, default=128)
     ap.add_argument("--router-rank", type=int, default=0)
@@ -174,6 +212,16 @@ def main():
     ap.add_argument("--max-steps", type=int, default=0, help="stop after N steps (smoke tests)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+    if a.model is None:
+        a.model = "qwen4" if a.gguf else "ling"
+    if a.arm is None:
+        if a.model == "qwen4":
+            a.arm = "lora"
+        else:
+            ap.error("--arm is required for --model ling")
+    if a.model == "qwen4" and not a.gguf:
+        ap.error("--gguf is required when --model qwen4")
+
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     logf = open(out / "log.jsonl", "a", encoding="utf-8")
@@ -184,25 +232,54 @@ def main():
         print(json.dumps(d), flush=True)
 
     torch.manual_seed(a.init_seed)
-    m = M.LingLoop(arm=a.arm, rank=a.rank, ctl_rank=a.ctl_rank, router_rank=a.router_rank,
-                    site_kind=a.site_kind, experts=a.experts, moe_kernel=a.moe_kernel,
-                    deterministic=a.deterministic, log=print)
+    if a.model == "qwen4":
+        from qwen4_model import Qwen4LoRA
+        m = Qwen4LoRA(
+            gguf_path=a.gguf,
+            lora_rank=a.lora_rank,
+            lora_alpha=a.lora_alpha,
+            lora_targets=a.lora_targets,
+            vram_budget_gb=a.vram_budget,
+            deterministic=a.deterministic,
+            log=print,
+        )
+    else:
+        m = M.LingLoop(arm=a.arm, rank=a.rank, ctl_rank=a.ctl_rank, router_rank=a.router_rank,
+                        site_kind=a.site_kind, experts=a.experts, moe_kernel=a.moe_kernel,
+                        deterministic=a.deterministic, log=print)
     params = m.trainable()
-    down = [p for n, p in m.named_parameters() if p.requires_grad and (".down." in n)
-            and (a.arm == "loop" or a.site_kind == "gate")]
-    did = {id(p) for p in down}
-    groups = [{"params": down, "mult": a.down_lr_mult}]
-    if a.q_lr_mult != 1.0 and a.arm == "loop":          # reader queries start at 0 and stay small at the base LR
-        qs = [b.msg_query for b in m.bridges]
-        did |= {id(p) for p in qs}
-        groups.append({"params": qs, "mult": a.q_lr_mult})
-    rest = [p for p in params if id(p) not in did]
-    opt = torch.optim.AdamW([{"params": rest, "mult": 1.0}] + groups, lr=a.lr, betas=(0.9, 0.95), weight_decay=0.0)
-    examples = []
-    for c in a.caches.split(","):
-        examples += torch.load(CACHE_DIR / c, weights_only=False)
-    eval_items = load_eval(a.eval_per_group)
-    eval_at = sorted(float(x) for x in a.eval_at.split(","))
+    if a.model == "qwen4":
+        opt = torch.optim.AdamW([{"params": params, "mult": 1.0}], lr=a.lr, betas=(0.9, 0.95), weight_decay=0.0)
+    else:
+        down = [p for n, p in m.named_parameters() if p.requires_grad and (".down." in n)
+                and (a.arm == "loop" or a.site_kind == "gate")]
+        did = {id(p) for p in down}
+        groups = [{"params": down, "mult": a.down_lr_mult}]
+        if a.q_lr_mult != 1.0 and a.arm == "loop":          # reader queries start at 0 and stay small at the base LR
+            qs = [b.msg_query for b in m.bridges]
+            did |= {id(p) for p in qs}
+            groups.append({"params": qs, "mult": a.q_lr_mult})
+        rest = [p for p in params if id(p) not in did]
+        opt = torch.optim.AdamW([{"params": rest, "mult": 1.0}] + groups, lr=a.lr, betas=(0.9, 0.95), weight_decay=0.0)
+
+    plain_text = a.train_txt is not None
+    eval_examples = None
+    if plain_text:
+        tok_path = Path(a.tokenizer) if a.tokenizer else (Path(a.gguf).parent / "tokenizer.json")
+        examples = load_plain_text_examples(a.train_txt, tok_path, seq_len=a.pack_len)
+        total_lab = sum(len(e["ids"]) - e["lab_start"] for e in examples)
+        if a.epochs > 0:
+            a.budget = float(a.epochs * total_lab)
+        a.kd_w = 0.0
+        if a.eval_txt:
+            eval_examples = load_plain_text_examples(a.eval_txt, tok_path, seq_len=a.pack_len)
+        eval_items = None
+    else:
+        examples = []
+        for c in a.caches.split(","):
+            examples += torch.load(CACHE_DIR / c, weights_only=False)
+        eval_items = load_eval(a.eval_per_group)
+    eval_at = sorted(float(x) for x in a.eval_at.split(",")) if a.eval_at else []
 
     st = {"step": 0, "tok": 0, "epoch": 0, "cursor": 0, "evals_done": []}
     ck = out / "state.pt"
@@ -226,14 +303,21 @@ def main():
             if x not in st["evals_done"] and (st["tok"] >= x or force and x >= st["tok"]):
                 m.eval()
                 t0 = time.time()
-                r = evaluate(m, eval_items)
-                rec = {"event": "eval", "at": x, "tok": st["tok"], "step": st["step"], **r, "secs": round(time.time() - t0)}
-                if a.arm == "loop" and x == 0:
+                if plain_text:
+                    if eval_examples is None:
+                        st["evals_done"].append(x)
+                        break
+                    r = evaluate_text(m, eval_examples, a.pack_len, loss_kernel=a.loss_kernel, deterministic=a.deterministic)
+                else:
+                    r = evaluate(m, eval_items)
+                rec = {"event": "eval", "at": x, "tok": st["tok"], "step": st["step"], **r, "secs": round(time.time() - t0, 2)}
+                if a.arm == "loop" and x == 0 and not plain_text:
                     rec["T1"] = evaluate(m, eval_items, T=1)
                 log(rec)
                 st["evals_done"].append(x)
                 if not force:
                     m.save_adapter(out / f"adapter-{int(x)}.safetensors", {"step": st["step"], "tok": st["tok"]})
+                m.train()
                 break
 
     def pack_stream():
@@ -248,7 +332,10 @@ def main():
 
     stream = pack_stream()
     maybe_eval()
-    t_last, tok_last = time.time(), st["tok"]
+    torch.cuda.reset_peak_memory_stats()
+    t_start = time.time()
+    tok_start = st["tok"]
+    t_last, tok_last = t_start, st["tok"]
     while st["tok"] < a.budget:
         batch = [collate(examples, next(stream)) for _ in range(a.accum)]
         n_lab = sum(int((b[1] != -100).sum()) for b in batch)
@@ -264,7 +351,7 @@ def main():
                                loss_kernel=a.loss_kernel, deterministic=a.deterministic)
             loss = a.ce_w * ce / n_lab + (a.kd_w * kl / max(1, n_kd) if n_kd else 0.0)
             loss.backward()
-            ce_s += float(ce); kl_s += float(kl)
+            ce_s += float(ce.detach()); kl_s += float(kl.detach())
         gn = torch.nn.utils.clip_grad_norm_(params, 1.0).item()
         opt.step(); opt.zero_grad(set_to_none=True)
         st["step"] += 1; st["tok"] += n_lab
@@ -272,7 +359,7 @@ def main():
             dt = time.time() - t_last
             rec = {"step": st["step"], "tok": st["tok"], "ce": round(ce_s / n_lab, 4), "kl": round(kl_s / max(1, n_kd), 4),
                    "lr": f"{lr:.2e}", "gn": round(gn, 3), "lab_tok_s": round((st["tok"] - tok_last) / max(dt, 1e-6)),
-                   "epoch": st["epoch"], "mem_gb": round(torch.cuda.max_memory_allocated() / 1e9, 1)}
+                   "epoch": st["epoch"], "mem_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2)}
             if a.arm == "loop":
                 with torch.no_grad():
                     rec["gain_w"] = round(sum(b.attn_ctrl.gain.weight.norm().item() + b.ffn_ctrl.gain.weight.norm().item()
@@ -284,16 +371,26 @@ def main():
         maybe_eval()
         if a.max_steps and st["step"] >= a.max_steps:
             break
+    train_secs = max(time.time() - t_start, 1e-6)
+    avg_tok_s = round((st["tok"] - tok_start) / train_secs)
+    peak_mem_gb = round(torch.cuda.max_memory_allocated() / 1e9, 2)
     save()
     m.save_adapter(out / "adapter-final.safetensors", {"step": st["step"], "tok": st["tok"]})
-    if not a.max_steps:
+    if plain_text and eval_examples is not None:
+        m.eval()
+        t0 = time.time()
+        r = evaluate_text(m, eval_examples, a.pack_len, loss_kernel=a.loss_kernel, deterministic=a.deterministic)
+        log({"event": "final", "eval": r, "secs": round(time.time() - t0, 2),
+             "avg_tok_s": avg_tok_s, "peak_mem_gb": peak_mem_gb})
+    elif not a.max_steps and not plain_text:
         m.eval()
         full = load_eval(0)
         r = {"event": "final", "full": evaluate(m, full)}
         if a.arm == "loop":
             r["zero_msg"] = evaluate(m, full, zero_msg=True)
         log(r)
-    log({"event": "done", "step": st["step"], "tok": st["tok"]})
+    log({"event": "done", "step": st["step"], "tok": st["tok"],
+         "avg_tok_s": avg_tok_s, "peak_mem_gb": peak_mem_gb})
 
 
 if __name__ == "__main__":

@@ -258,9 +258,11 @@ def fused_lm_head_loss(
 
 def fused_pack_loss(m, ids, labels, kd, seg, grad=True, zero_msg=False, T=None, anchor=None, deterministic=False):
     """Drop-in replacement for train.py pack_loss using K3 fused vocab-tiled lm_head + loss."""
-    import model as M  # local import to avoid cycle
-
-    ctx = M.Ctx(seg, "cuda")
+    if hasattr(m, "make_ctx"):
+        ctx = m.make_ctx(seg, "cuda")
+    else:
+        import model as M  # local import to avoid cycle
+        ctx = M.Ctx(seg, "cuda")
     h = m.hidden(ids, ctx, T=T, grad=grad, zero_msg=zero_msg)[0]
     if grad and torch.is_grad_enabled():
         return fused_lm_head_loss(h, m.lm_head, labels, kd=kd, anchor=anchor, deterministic=deterministic)

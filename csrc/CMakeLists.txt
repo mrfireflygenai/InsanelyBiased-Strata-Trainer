@@ -12,10 +12,13 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(STRATA_TRAIN_WITH_MMQ "Include llama.cpp MMQ forward kernels (Q8_0, Q6_K, IQ3_XXS, IQ3_S) for benchmarking" ON)
 option(STRATA_TRAIN_PTXAS_VERBOSE "Pass -Xptxas=-v to inspect register counts and spills" OFF)
 set(STRATA_TORCH_DIR "" CACHE PATH "Path to PyTorch package root (containing include/ and lib/)")
+set(STRATA_TORCH_CXX11_ABI "" CACHE STRING "Match PyTorch _GLIBCXX_USE_CXX11_ABI (0 or 1) on Linux")
 
 # InsanelyBiased Strata (git submodule third_party/InsanelyBiasedStrata, which carries its own llama.cpp submodule).
 # Override with -DSTRATA_ROOT=<path to an InsanelyBiased Strata checkout>.
@@ -70,12 +73,15 @@ target_include_directories(strata_train_kernels PRIVATE
     "${GGML_DIR}/src"
     "${GGML_CUDA_DIR}"
 )
-# Link static CUDA runtime so CUDA 13.2 runtime stays completely isolated from PyTorch's cudart64_12.dll.
+# Link static CUDA runtime so CUDA runtime stays completely isolated from PyTorch's cudart.
 target_link_libraries(strata_train_kernels PRIVATE CUDA::cudart_static)
 set_target_properties(strata_train_kernels PROPERTIES
     CUDA_RUNTIME_LIBRARY Static
     CUDA_SEPARABLE_COMPILATION OFF
 )
+if(UNIX AND NOT APPLE)
+  target_link_options(strata_train_kernels PRIVATE "-Wl,--exclude-libs,ALL")
+endif()
 target_compile_options(strata_train_kernels PRIVATE
     $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>
     $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<BOOL:${MSVC}>>:-Xcompiler=/bigobj>
@@ -101,30 +107,53 @@ if(STRATA_TRAIN_WITH_MMQ)
 endif()
 
 # ------------------------------------------------------------------------------------------------------------------
-# 2. Native PyTorch TORCH_LIBRARY extension (strata_train_torch.dll)
+# 2. Native PyTorch TORCH_LIBRARY extension (strata_train_torch)
 # ------------------------------------------------------------------------------------------------------------------
 if(STRATA_TORCH_DIR AND EXISTS "${STRATA_TORCH_DIR}/include/torch/library.h")
   add_library(strata_train_torch SHARED torch_ext.cpp)
+  set_target_properties(strata_train_torch PROPERTIES
+      CXX_STANDARD 20
+      CXX_STANDARD_REQUIRED ON
+  )
   target_include_directories(strata_train_torch PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}"
       "${STRATA_TORCH_DIR}/include"
       "${STRATA_TORCH_DIR}/include/torch/csrc/api/include"
       "${CUDAToolkit_INCLUDE_DIRS}"
   )
-  target_compile_definitions(strata_train_torch PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  if(WIN32)
+    target_compile_definitions(strata_train_torch PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+  if(NOT WIN32 AND NOT "${STRATA_TORCH_CXX11_ABI}" STREQUAL "")
+    target_compile_definitions(strata_train_torch PRIVATE _GLIBCXX_USE_CXX11_ABI=${STRATA_TORCH_CXX11_ABI})
+  endif()
   if(MSVC)
     target_compile_options(strata_train_torch PRIVATE /bigobj /wd4624 /wd4267 /wd4244)
   endif()
-  target_link_libraries(strata_train_torch PRIVATE
-      strata_train_kernels
-      "${STRATA_TORCH_DIR}/lib/c10.lib"
-      "${STRATA_TORCH_DIR}/lib/c10_cuda.lib"
-      "${STRATA_TORCH_DIR}/lib/torch_cpu.lib"
-      "${STRATA_TORCH_DIR}/lib/torch_cuda.lib"
-  )
-  message(STATUS "Building PyTorch extension strata_train_torch.dll against ${STRATA_TORCH_DIR}")
+  if(WIN32)
+    target_link_libraries(strata_train_torch PRIVATE
+        strata_train_kernels
+        "${STRATA_TORCH_DIR}/lib/c10.lib"
+        "${STRATA_TORCH_DIR}/lib/c10_cuda.lib"
+        "${STRATA_TORCH_DIR}/lib/torch_cpu.lib"
+        "${STRATA_TORCH_DIR}/lib/torch_cuda.lib"
+    )
+  else()
+    target_link_libraries(strata_train_torch PRIVATE
+        strata_train_kernels
+        "${STRATA_TORCH_DIR}/lib/libc10.so"
+        "${STRATA_TORCH_DIR}/lib/libc10_cuda.so"
+        "${STRATA_TORCH_DIR}/lib/libtorch_cpu.so"
+        "${STRATA_TORCH_DIR}/lib/libtorch_cuda.so"
+    )
+    set_target_properties(strata_train_torch PROPERTIES
+        BUILD_RPATH "$ORIGIN;${STRATA_TORCH_DIR}/lib"
+        INSTALL_RPATH "$ORIGIN"
+    )
+  endif()
+  message(STATUS "Building PyTorch extension strata_train_torch against ${STRATA_TORCH_DIR}")
 else()
-  message(STATUS "STRATA_TORCH_DIR not set; skipping strata_train_torch.dll (ctypes loader still works)")
+  message(STATUS "STRATA_TORCH_DIR not set; skipping strata_train_torch (ctypes loader still works)")
 endif()
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -141,4 +170,7 @@ target_include_directories(test_dequant_cpu PRIVATE
 )
 if(MSVC)
   target_compile_options(test_dequant_cpu PRIVATE /wd4244 /wd4267 /wd4305)
+endif()
+if(NOT WIN32)
+  target_link_libraries(test_dequant_cpu PRIVATE m)
 endif()

@@ -79,6 +79,33 @@ def build(max_len=4096, heldout_rem=7, out=ROOT / "cache/train.pt"):
           f" skipped {skip}", flush=True)
 
 
+def load_plain_text_examples(text_path, tokenizer_path, seq_len=2048, min_tail=64):
+    """Tokenize a plain UTF-8 text file into fixed-length chunks for pure Cross-Entropy training."""
+    from tokenizers import Tokenizer
+
+    tk = Tokenizer.from_file(str(tokenizer_path))
+    text = Path(text_path).read_text(encoding="utf-8")
+    ids = tk.encode(text, add_special_tokens=False).ids
+    if len(ids) < 2:
+        raise ValueError(f"{text_path} produced too few tokens ({len(ids)})")
+    empty_kp = torch.empty(0, dtype=torch.int32)
+    empty_ki = torch.empty((0, 20), dtype=torch.int32)
+    empty_kl = torch.empty((0, 20), dtype=torch.float16)
+    ex = []
+    for s in range(0, len(ids), seq_len):
+        chunk = ids[s : s + seq_len]
+        if len(chunk) < min_tail and ex:
+            break
+        ex.append({
+            "ids": torch.tensor(chunk, dtype=torch.int32),
+            "lab_start": 1,
+            "kd_pos": empty_kp,
+            "kd_ids": empty_ki,
+            "kd_lp": empty_kl,
+        })
+    return ex
+
+
 def packs(examples, pack_len, rng):
     """Shuffle, then greedily pack whole examples into sequences of at most pack_len tokens."""
     order = list(range(len(examples)))
