@@ -1,6 +1,7 @@
 """Loader for csrc CUDA training kernels (TORCH_LIBRARY + DLL path setup)."""
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 from pathlib import Path
@@ -39,8 +40,6 @@ _DLL_HANDLES = []
 def _torch_lib_names() -> tuple[str, ...]:
     if sys.platform == "win32":
         return ("strata_train_torch.dll",)
-    if sys.platform == "darwin":
-        return ("libstrata_train_torch.dylib", "strata_train_torch.dylib")
     return ("libstrata_train_torch.so", "strata_train_torch.so")
 
 
@@ -78,6 +77,9 @@ def ensure_loaded():
     bin_dir = find_bin_dir()
     if hasattr(os, "add_dll_directory"):
         _DLL_HANDLES.append(os.add_dll_directory(str(bin_dir)))
+    elif (bin_dir / "libstrata_train_kernels.so").exists():
+        # RPATH ($ORIGIN) normally finds it; preloading also covers a copied or moved bin dir.
+        _DLL_HANDLES.append(ctypes.CDLL(str(bin_dir / "libstrata_train_kernels.so"), mode=ctypes.RTLD_GLOBAL))
     torch_lib = _find_torch_lib(bin_dir)
     if torch_lib is None:
         names = " or ".join(_torch_lib_names())

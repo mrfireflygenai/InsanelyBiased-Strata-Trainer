@@ -4,7 +4,7 @@ set -euo pipefail
 TRAIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${TRAIN_ROOT}/.." && pwd)"
 
-CUDA_ARCHS="89"
+CUDA_ARCHS="89;120"
 BUILD_DIR="build"
 TORCH_DIR=""
 TORCH_CXX11_ABI="${TORCH_CXX11_ABI:-}"
@@ -18,7 +18,7 @@ CLEAN=0
 usage() {
     cat <<'EOF'
 Usage: csrc/build.sh [options]
-  --cuda-archs <archs>   Semicolon-separated CUDA architectures (default: 89)
+  --cuda-archs <archs>   Semicolon-separated CUDA architectures (default: 89;120)
   --build-dir <dir>      Build directory relative to csrc/ or absolute (default: build)
   --torch-dir <dir>      Path to PyTorch package root (auto-detected from Python by default)
   --python <path>        Python interpreter to query PyTorch path & C++11 ABI
